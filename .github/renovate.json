@@ -13,21 +13,24 @@
     {
       "matchManagers": ["npm"],
       "matchUpdateTypes": ["minor", "patch"],
-      "groupName": "npm minor and patch"
+      "groupName": "npm minor and patch",
+      "automerge": true
     },
     {
       "description": "The pi packages are released together at one version, so they move in one pull request of their own.",
       "matchManagers": ["npm"],
       "matchPackageNames": ["@earendil-works/**"],
       "groupName": "pi",
-      "separateMajorMinor": false
+      "separateMajorMinor": false,
+      "automerge": true
     },
     {
       "description": "oxlint-tsgolint embeds its own TypeScript compiler, so the Oxc tools and typescript move in one pull request of their own.",
       "matchManagers": ["npm"],
       "matchPackageNames": ["oxlint", "oxlint-tsgolint", "oxfmt", "typescript"],
       "groupName": "oxc",
-      "separateMajorMinor": false
+      "separateMajorMinor": false,
+      "automerge": true
     },
     {
       "description": "mise lock owns the files under .mise/locks, so the npm manager leaves the package.json there alone.",
