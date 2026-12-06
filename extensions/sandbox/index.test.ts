@@ -56,6 +56,15 @@ function outsideFolder(): string {
 	return dir;
 }
 
+/** Makes a new folder the home folder until the test ends, with a shell at `bin/sh` in it. */
+function homeWithShell(): void {
+	const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-home-")));
+	dirs.push(fakeHome);
+	mkdirSync(join(fakeHome, "bin"));
+	symlinkSync("/bin/sh", join(fakeHome, "bin", "sh"));
+	process.env.HOME = fakeHome;
+}
+
 function setup(settings: Record<string, unknown> = {}, human?: Answers) {
 	const cwd = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-")));
 	dirs.push(cwd);
@@ -295,11 +304,7 @@ describe("the sandbox switch", () => {
 	});
 
 	it("runs with a shell from the home folder while off, as Pi's own tool does", async () => {
-		const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-home-")));
-		dirs.push(fakeHome);
-		mkdirSync(join(fakeHome, "bin"));
-		symlinkSync("/bin/sh", join(fakeHome, "bin", "sh"));
-		process.env.HOME = fakeHome;
+		homeWithShell();
 		const test = setup({ shellPath: "~/bin/sh", sandbox: { enabled: false } }, {});
 
 		test.start();
@@ -710,11 +715,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 	});
 
 	it("runs with a shell from the home folder inside the sandbox", async () => {
-		const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-home-")));
-		dirs.push(fakeHome);
-		mkdirSync(join(fakeHome, "bin"));
-		symlinkSync("/bin/sh", join(fakeHome, "bin", "sh"));
-		process.env.HOME = fakeHome;
+		homeWithShell();
 		const test = setup({ shellPath: "~/bin/sh" }, {});
 
 		test.start();

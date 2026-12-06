@@ -180,7 +180,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			sandboxedBash.execute(toolCallId, params, signal, onUpdate, ctx),
 	});
 
-	const use = (next: boolean, ctx: ExtensionContext): void => {
+	const switchTo = (next: boolean, ctx: ExtensionContext): void => {
 		on = next;
 		pi.registerTool(on ? sandboxedBash : plainBash);
 		ctx.ui.setStatus("sandbox", on ? undefined : "sandbox off");
@@ -191,7 +191,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	let started = false;
 	pi.on("session_start", (_event, ctx) => {
 		const offBySetting = !started && !sandboxEnabled(pi.getSettings() as Record<string, unknown>);
-		use(started ? on : !offBySetting, ctx);
+		switchTo(started ? on : !offBySetting, ctx);
 		started = true;
 
 		// Asked for here even with no screen to show a problem on, so that the settings files are looked at now.
@@ -230,14 +230,15 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		},
 		handler: async (args, ctx) => {
 			const word = args.trim();
+			const state = on ? "on" : "off";
 			if (word === "") {
-				report(ctx, `The sandbox is ${on ? "on" : "off"}. /sandbox ${on ? "off" : "on"} switches it.`);
+				report(ctx, `The sandbox is ${state}. /sandbox ${on ? "off" : "on"} switches it.`);
 			} else if (word !== "on" && word !== "off") {
-				ctx.ui.notify(`/sandbox takes on or off, and the sandbox is ${on ? "on" : "off"} now.`, "warning");
-			} else if ((word === "on") === on) {
+				ctx.ui.notify(`/sandbox takes on or off, and the sandbox is ${state} now.`, "warning");
+			} else if (word === state) {
 				report(ctx, `The sandbox is already ${word}.`);
 			} else {
-				use(word === "on", ctx);
+				switchTo(word === "on", ctx);
 				pi.appendEntry(SWITCH_ENTRY, { on });
 				if (on) report(ctx, "The sandbox is on.");
 				else {
