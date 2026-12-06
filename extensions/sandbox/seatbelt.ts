@@ -13,14 +13,18 @@ export function seatbeltProfile(policy: SandboxPolicy): string {
 		"(deny file-write*)",
 		`(allow file-write* ${paths(["/dev", ...policy.write])})`,
 		...rule("deny file-read*", policy.denyRead),
+		...rule("deny file-write*", policy.denyRead),
 		...rule(
 			"allow file-read*",
 			policy.reopen.map((reopened) => reopened.path),
 		),
-		...rule("deny file-write*", [...policy.denyRead, ...policy.readOnly]),
 		...rule(
 			"allow file-write*",
 			policy.reopen.filter((reopened) => reopened.writable).map((reopened) => reopened.path),
+		),
+		...rule(
+			"deny file-write*",
+			policy.readOnly.map((kept) => kept.path),
 		),
 	].join("\n");
 }

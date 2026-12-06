@@ -89,6 +89,16 @@ describe("readSandboxSettings", () => {
 			{ sandbox: { stages: [{ id: "a", type: "human", rules: [] }] } },
 			"rules belongs only",
 		],
+		[
+			"rules set to null",
+			{ sandbox: { stages: [{ id: "a", type: "rules", rules: null }] } },
+			"sandbox.stages[0].rules must be an array",
+		],
+		[
+			"onError set to null",
+			{ sandbox: { stages: [{ id: "a", type: "human", onError: null }] } },
+			"sandbox.stages[0].onError must be",
+		],
 		["a rule with no words", stage({ words: [], outcome: "deny" }), "rules[0].words must be"],
 		["a rule with words as a string", stage({ words: "git push", outcome: "deny" }), "rules[0].words must be"],
 		["a rule with an unknown outcome", stage({ words: ["ls"], outcome: "allow" }), "rules[0].outcome must be"],

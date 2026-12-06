@@ -22,7 +22,7 @@ describe("seatbeltProfile", () => {
 		);
 	});
 
-	it("puts each later exception after the rule it overrides", () => {
+	it("puts each exception after the rule it overrides, and the protected paths last", () => {
 		const profile = seatbeltProfile({
 			network: true,
 			write: ["/repo", "/Users/me/.ssh/known_hosts"],
@@ -31,7 +31,10 @@ describe("seatbeltProfile", () => {
 				{ path: "/Users/me/.ssh/known_hosts", writable: true },
 				{ path: "/Users/me/.ssh/config", writable: false },
 			],
-			readOnly: ["/repo/.pi"],
+			readOnly: [
+				{ path: "/repo/.pi", kind: "folder" },
+				{ path: "/repo/.git/config", kind: "file" },
+			],
 		});
 
 		expect(profile).toBe(
@@ -41,9 +44,10 @@ describe("seatbeltProfile", () => {
 				"(deny file-write*)",
 				'(allow file-write* (subpath "/dev") (subpath "/repo") (subpath "/Users/me/.ssh/known_hosts"))',
 				'(deny file-read* (subpath "/Users/me/.ssh"))',
+				'(deny file-write* (subpath "/Users/me/.ssh"))',
 				'(allow file-read* (subpath "/Users/me/.ssh/known_hosts") (subpath "/Users/me/.ssh/config"))',
-				'(deny file-write* (subpath "/Users/me/.ssh") (subpath "/repo/.pi"))',
 				'(allow file-write* (subpath "/Users/me/.ssh/known_hosts"))',
+				'(deny file-write* (subpath "/repo/.pi") (subpath "/repo/.git/config"))',
 			].join("\n"),
 		);
 	});

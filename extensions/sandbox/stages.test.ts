@@ -66,12 +66,22 @@ describe("the human stage", () => {
 		expect(await stage.review(ESCALATED, [])).toEqual({ outcome: "deny", reason: "Use the lockfile versions." });
 	});
 
-	it("denies without a note when the user leaves it empty or closes the dialog", async () => {
+	it("denies without a note when the user leaves the note empty or dismisses it", async () => {
 		expect(await human({ select: "Deny", input: "" }).stage.review(ESCALATED, [])).toEqual({
 			outcome: "deny",
 			reason: "denied by user",
 		});
-		expect(await human({}).stage.review(ESCALATED, [])).toEqual({ outcome: "deny", reason: "denied by user" });
+		expect(await human({ select: "Deny" }).stage.review(ESCALATED, [])).toEqual({
+			outcome: "deny",
+			reason: "denied by user",
+		});
+	});
+
+	it("denies without asking for a note when the user dismisses the question", async () => {
+		const { stage, asked } = human({});
+
+		expect(await stage.review(ESCALATED, [])).toEqual({ outcome: "deny", reason: "dismissed by user" });
+		expect(asked.input).toEqual([]);
 	});
 
 	it("passes when there is no screen to ask on", async () => {

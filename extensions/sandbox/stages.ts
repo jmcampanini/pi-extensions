@@ -3,7 +3,7 @@ import type { ReviewContext, ReviewRequest, Stage, StageOutcome } from "./review
 import { reviewWithRules } from "./rules.ts";
 import type { StageSettings } from "./settings.ts";
 
-/** The two dialogs the human stage needs. Pi's `ctx.ui` fits. */
+/** The two dialogs the human stage needs. Each resolves to undefined when the user dismisses it. */
 export interface Prompter {
 	select(title: string, options: string[]): Promise<string | undefined>;
 	input(title: string, placeholder?: string): Promise<string | undefined>;
@@ -47,8 +47,9 @@ async function askHuman(prompter: Prompter, request: ReviewRequest, context: Rev
 		...context.map((entry) => `${entry.stage}: ${JSON.stringify(entry.data)}`),
 	].join("\n");
 
-	if ((await prompter.select(question, [APPROVE, DENY])) === APPROVE)
-		return { outcome: "approve", access, reason: "approved by user" };
+	const choice = await prompter.select(question, [APPROVE, DENY]);
+	if (choice === APPROVE) return { outcome: "approve", access, reason: "approved by user" };
+	if (choice === undefined) return { outcome: "deny", reason: "dismissed by user" };
 
 	const note = await prompter.input("Tell the model why (optional)");
 	return { outcome: "deny", reason: note?.trim() || "denied by user" };

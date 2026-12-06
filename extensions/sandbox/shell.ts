@@ -16,7 +16,7 @@ export interface CommandLine {
 	 * with no redirect that touches a file. `commands` is then every command the line runs, in full.
 	 */
 	plain: boolean;
-	/** The leading literal words of each command found anywhere in the line, including inside loops and substitutions. */
+	/** The leading words with a known value of each command found anywhere in the line, including inside loops and substitutions. */
 	commands: string[][];
 }
 
@@ -58,21 +58,26 @@ function isPlain(node: PipelineNode | AndOr): boolean {
 function leadingLiteralWords(command: Command): string[] {
 	const words: string[] = [];
 	for (const word of command.name ? [command.name, ...command.args] : []) {
-		if (word.type !== "Word" || !isLiteral(word)) break;
+		if (word.type !== "Word" || !isFixed(word)) break;
 		words.push(word.value);
 	}
 	return words;
 }
 
-/** A word bash uses exactly as written: no expansion, substitution, glob, brace, or leading tilde. */
-function isLiteral(word: Word): boolean {
-	if (word.text.startsWith("~")) return false;
+/** A word whose value is known without running anything: no expansion, substitution, glob, or brace. */
+function isFixed(word: Word): boolean {
 	return (word.parts ?? []).every(
 		(part) =>
 			part.type === "Literal" ||
 			part.type === "SingleQuoted" ||
+			part.type === "AnsiCQuoted" ||
 			(part.type === "DoubleQuoted" && part.parts.every((child) => child.type === "Literal")),
 	);
+}
+
+/** A fixed word in the plainest spelling: no leading tilde for bash to expand and no `$'...'` escapes to decode. */
+function isLiteral(word: Word): boolean {
+	return isFixed(word) && !word.text.startsWith("~") && (word.parts ?? []).every((part) => part.type !== "AnsiCQuoted");
 }
 
 /** `2>&1`, `>/dev/null`, and the like. */

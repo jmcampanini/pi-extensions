@@ -3,12 +3,12 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { sandboxCommand, sandboxProblem } from "./engine.ts";
+import { type Engine, findEngine, type SandboxedCommand } from "./engine.ts";
 import { sandboxBlockHint } from "./hint.ts";
 import { absolutePath, resolvePolicy } from "./policy.ts";
 import { type Escalation, review } from "./review.ts";
 import { readSandboxSettings } from "./settings.ts";
-import { buildStages } from "./stages.ts";
+import { buildStages, type Prompter } from "./stages.ts";
 
 /** Custom session entry that records each decision with the context the stages left. */
 export const DECISION_ENTRY = "sandbox-decision";
@@ -46,22 +46,23 @@ const parameters = Type.Object({
 });
 
 export default function sandboxExtension(pi: ExtensionAPI) {
-	const builtIn = createBashToolDefinition(process.cwd());
+	const described = createBashToolDefinition(process.cwd());
+	let engine: Engine | { problem: string } | undefined;
 
 	pi.registerTool({
-		...builtIn,
-		description: `${builtIn.description} ${SANDBOX_DESCRIPTION}`,
+		...described,
+		description: `${described.description} ${SANDBOX_DESCRIPTION}`,
 		promptGuidelines: [
-			...(builtIn.promptGuidelines ?? []),
+			...(described.promptGuidelines ?? []),
 			"Any bash command may be sent without `escalation`: the sandbox blocks only what it must, and the error then says so. Add `escalation` when the command plainly needs the network or files outside the working directory, or after the sandbox blocked it.",
 		],
 		parameters,
 		async execute(toolCallId, { command, timeout, escalation }, signal, onUpdate, ctx) {
-			const unavailable = sandboxProblem();
-			if (unavailable !== undefined) throw new Error(`Nothing runs, because the sandbox cannot start. ${unavailable}`);
-
 			const settings = readSettings(pi);
 			const where = { cwd: ctx.cwd, home: homedir() };
+			engine ??= findEngine(resolvePolicy(settings, "sandbox", where).write);
+			if ("problem" in engine) throw new Error(`Nothing runs, because the sandbox cannot start. ${engine.problem}`);
+
 			const asked: Escalation | null =
 				escalation === undefined
 					? null
@@ -85,26 +86,45 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				}
 			}
 
+			const dismissedBy = signal === undefined ? {} : { signal };
+			const prompter: Prompter | undefined = ctx.hasUI
+				? {
+						select: (title, options) => ctx.ui.select(title, options, dismissedBy),
+						input: (title, placeholder) => ctx.ui.input(title, placeholder, dismissedBy),
+					}
+				: undefined;
 			const request = { id: randomUUID(), toolCallId, command, cwd: ctx.cwd, escalation: asked };
-			const decision = await review(request, buildStages(settings.stages, ctx.hasUI ? ctx.ui : undefined));
+			const decision = await review(request, buildStages(settings.stages, prompter));
+			if (signal?.aborted) throw new Error("Command aborted");
 			pi.appendEntry(DECISION_ENTRY, decision);
 			if (decision.decision === "deny") throw new Error(`Denied by ${decision.decidedBy}. ${decision.reason}`);
 
+			const { shellPath, shellCommandPrefix } = pi.getSettings();
+			const shell = {
+				...(shellPath === undefined ? {} : { shellPath }),
+				...(shellCommandPrefix === undefined ? {} : { commandPrefix: shellCommandPrefix }),
+			};
 			const call = { command, ...(timeout === undefined ? {} : { timeout }) };
-			if (decision.access === "full") return builtIn.execute(toolCallId, call, signal, onUpdate, ctx);
+			if (decision.access === "full")
+				return createBashToolDefinition(ctx.cwd, shell).execute(toolCallId, call, signal, onUpdate, ctx);
 
 			const policy = resolvePolicy(settings, decision.access, where);
-			const sandboxed = sandboxCommand(command, policy);
+			const sandbox = engine;
+			let sandboxed: SandboxedCommand | undefined;
+			const sandboxedBash = createBashToolDefinition(ctx.cwd, {
+				...shell,
+				spawnHook: (spawn) => {
+					sandboxed = sandbox.wrap(spawn.command, policy, shellPath);
+					return { ...spawn, command: sandboxed.command };
+				},
+			});
 			try {
-				const sandboxedBash = createBashToolDefinition(ctx.cwd, {
-					spawnHook: (spawn) => ({ ...spawn, command: sandboxed.command }),
-				});
 				const result = await sandboxedBash.execute(toolCallId, call, signal, onUpdate, ctx);
 
 				const hint = result.isError ? sandboxBlockHint(textOf(result.content), policy) : undefined;
 				return hint === undefined ? result : { ...result, content: [...result.content, { type: "text", text: hint }] };
 			} finally {
-				sandboxed.cleanUp();
+				sandboxed?.cleanUp();
 			}
 		},
 	});

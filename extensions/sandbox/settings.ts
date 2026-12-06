@@ -58,7 +58,7 @@ function readStage(raw: unknown, index: number): StageSettings {
 
 	const id = stage.id;
 	if (typeof id !== "string" || id.length === 0) throw new Error(`${at}.id must be a non-empty string`);
-	const onError = stage.onError ?? "deny";
+	const onError = stage.onError === undefined ? "deny" : stage.onError;
 	if (onError !== "deny" && onError !== "pass") throw new Error(`${at}.onError must be "deny" or "pass"`);
 	const common: Pick<StageSettings, "id" | "onError" | "contextOnly"> = {
 		id,
@@ -73,7 +73,9 @@ function readStage(raw: unknown, index: number): StageSettings {
 			return {
 				...common,
 				type: "rules",
-				rules: array(stage.rules ?? [], `${at}.rules`).map((rule, n) => readRule(rule, `${at}.rules[${n}]`)),
+				rules: array(stage.rules === undefined ? [] : stage.rules, `${at}.rules`).map((rule, n) =>
+					readRule(rule, `${at}.rules[${n}]`),
+				),
 			};
 		case "sandbox-by-default":
 		case "human":

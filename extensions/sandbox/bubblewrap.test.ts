@@ -76,10 +76,20 @@ describe("planBubblewrap", () => {
 		]);
 	});
 
-	it("keeps a protected path read-only after the write paths, and blocks creating one that is missing", () => {
+	it("protects a path after the write paths, and blocks creating one that is missing", () => {
 		const plan = planBubblewrap(
-			{ ...POLICY, network: true, write: ["/repo"], readOnly: ["/repo/.pi", "/repo/.git/hooks", "/repo/.git/config"] },
-			kinds({ "/repo": "folder", "/repo/.git": "folder", "/repo/.git/config": "file" }),
+			{
+				...POLICY,
+				network: true,
+				write: ["/repo"],
+				readOnly: [
+					{ path: "/repo/.pi", kind: "folder" },
+					{ path: "/repo/.git/hooks", kind: "folder" },
+					{ path: "/repo/.git/config", kind: "file" },
+					{ path: "/repo/.git/config.worktree", kind: "file" },
+				],
+			},
+			kinds({ "/repo": "folder", "/repo/.git": "folder", "/repo/.git/hooks": "folder", "/repo/.git/config": "file" }),
 		);
 
 		expect(plan).toEqual({
@@ -92,24 +102,101 @@ describe("planBubblewrap", () => {
 				"/repo/.pi",
 				"--remount-ro",
 				"/repo/.pi",
-				"--tmpfs",
+				"--ro-bind",
 				"/repo/.git/hooks",
-				"--remount-ro",
 				"/repo/.git/hooks",
 				"--ro-bind",
 				"/repo/.git/config",
 				"/repo/.git/config",
+				"--ro-bind",
+				"/dev/null",
+				"/repo/.git/config.worktree",
 			],
-			leftovers: ["/repo/.pi", "/repo/.git/hooks"],
+			leftovers: [
+				{ path: "/repo/.pi", kind: "folder" },
+				{ path: "/repo/.git/config.worktree", kind: "file" },
+			],
 		});
 	});
 
 	it("skips a missing protected path whose folder is missing too", () => {
 		const plan = planBubblewrap(
-			{ ...POLICY, network: true, readOnly: ["/repo/.git/hooks"] },
+			{ ...POLICY, network: true, readOnly: [{ path: "/repo/.git/hooks", kind: "folder" }] },
 			kinds({ "/repo": "folder" }),
 		);
 
 		expect(plan).toEqual({ args: BASE, leftovers: [] });
+	});
+
+	it("hides a denied path that is also protected, instead of binding its contents back", () => {
+		const plan = planBubblewrap(
+			{
+				...POLICY,
+				network: true,
+				denyRead: ["/repo/.git/config"],
+				readOnly: [{ path: "/repo/.git/config", kind: "file" }],
+			},
+			kinds({ "/repo/.git": "folder", "/repo/.git/config": "file" }),
+		);
+
+		expect(plan.args).toEqual([
+			...BASE,
+			"--ro-bind",
+			"/repo/.git/config",
+			"/repo/.git/config",
+			"--ro-bind",
+			"/dev/null",
+			"/repo/.git/config",
+		]);
+	});
+
+	it("protects a path again when a reopened folder brings it back", () => {
+		const plan = planBubblewrap(
+			{
+				...POLICY,
+				network: true,
+				denyRead: ["/work"],
+				reopen: [{ path: "/work/repo", writable: true }],
+				readOnly: [{ path: "/work/repo/.pi", kind: "folder" }],
+			},
+			kinds({ "/work": "folder", "/work/repo": "folder", "/work/repo/.pi": "folder" }),
+		);
+
+		expect(plan.args).toEqual([
+			...BASE,
+			"--ro-bind",
+			"/work/repo/.pi",
+			"/work/repo/.pi",
+			"--perms",
+			"0111",
+			"--tmpfs",
+			"/work",
+			"--bind-try",
+			"/work/repo",
+			"/work/repo",
+			"--ro-bind",
+			"/work/repo/.pi",
+			"/work/repo/.pi",
+		]);
+	});
+
+	it("binds the files the sandbox depends on read-only, last", () => {
+		const plan = planBubblewrap({ ...POLICY, network: true, write: ["/usr/bin"] }, kinds({}), [
+			"/usr/bin/bwrap",
+			"/state/filter.bpf",
+		]);
+
+		expect(plan.args).toEqual([
+			...BASE,
+			"--bind-try",
+			"/usr/bin",
+			"/usr/bin",
+			"--ro-bind",
+			"/usr/bin/bwrap",
+			"/usr/bin/bwrap",
+			"--ro-bind",
+			"/state/filter.bpf",
+			"/state/filter.bpf",
+		]);
 	});
 });

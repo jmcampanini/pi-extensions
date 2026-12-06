@@ -1,20 +1,43 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
-import { sandboxProblem } from "./engine.ts";
+import { findEngine } from "./engine.ts";
 import sandboxExtension, { DECISION_ENTRY } from "./index.ts";
 import type { Decision } from "./review.ts";
 
 type Answers = { select?: string | undefined; input?: string | undefined };
 
+const HINT = "Re-send with an escalation if the command needs more access.";
+const noSandbox = "problem" in findEngine([process.cwd(), realpathSync(tmpdir())]);
+
 const dirs: string[] = [];
+const path = process.env.PATH;
 afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	process.env.PATH = path;
 });
 
-function setup(sandbox?: unknown, human?: Answers) {
+/** A folder the default sandbox cannot write to: outside the project a test runs in and outside /tmp. */
+function outsideFolder(): string {
+	const scratch = join(realpathSync(process.cwd()), ".sandbox");
+	mkdirSync(scratch, { recursive: true });
+	const dir = mkdtempSync(join(scratch, "test-outside-"));
+	dirs.push(dir);
+	return dir;
+}
+
+function setup(settings: Record<string, unknown> = {}, human?: Answers) {
 	const cwd = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-")));
 	dirs.push(cwd);
 	const decisions: Decision[] = [];
@@ -24,7 +47,7 @@ function setup(sandbox?: unknown, human?: Answers) {
 		registerTool: (definition: ToolDefinition) => {
 			tool = definition;
 		},
-		getSettings: () => (sandbox === undefined ? {} : { sandbox }),
+		getSettings: () => settings,
 		appendEntry: (type: string, data: Decision) => {
 			if (type === DECISION_ENTRY) decisions.push(data);
 		},
@@ -58,14 +81,27 @@ function setup(sandbox?: unknown, human?: Answers) {
 }
 
 const RULES = (rules: unknown[]) => ({
-	stages: [
-		{ id: "my-rules", type: "rules", rules },
-		{ id: "sandbox-by-default", type: "sandbox-by-default" },
-		{ id: "human", type: "human" },
-	],
+	sandbox: {
+		stages: [
+			{ id: "my-rules", type: "rules", rules },
+			{ id: "sandbox-by-default", type: "sandbox-by-default" },
+			{ id: "human", type: "human" },
+		],
+	},
 });
 
-describe.skipIf(sandboxProblem() !== undefined)("sandboxed bash", () => {
+describe.runIf(noSandbox)("bash without a sandbox", () => {
+	it("runs nothing and says why", async () => {
+		const test = setup();
+
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
+			"Nothing runs, because the sandbox cannot start.",
+		);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+});
+
+describe.skipIf(noSandbox)("sandboxed bash", () => {
 	it("runs a command nobody escalated in the sandbox, where it can write in the project", async () => {
 		const test = setup();
 
@@ -86,38 +122,71 @@ describe.skipIf(sandboxProblem() !== undefined)("sandboxed bash", () => {
 	});
 
 	it("blocks a write outside the project and tells the model how to ask for it", async () => {
-		const outside = mkdtempSync(join(realpathSync(process.cwd()), ".sandbox-test-outside-"));
-		dirs.push(outside);
+		const outside = outsideFolder();
 		const test = setup();
 
 		const result = await test.bash({ command: `touch ${outside}/file` });
 
 		expect(result.isError).toBe(true);
-		expect(result.text).toContain("Read-only file system");
-		expect(result.text).toContain(
-			`This looks like a sandbox block on ${outside}/file. Re-send with an escalation if the command needs more access.`,
-		);
+		expect(result.text).toContain(`This looks like a sandbox block on ${outside}/file. ${HINT}`);
 		expect(existsSync(join(outside, "file"))).toBe(false);
 	});
 
-	it("keeps the project's Pi settings and git hooks read-only", async () => {
+	it("keeps the project's Pi settings and git hooks read-only, and leaves nothing behind", async () => {
 		const test = setup();
-		mkdirSync(join(test.cwd, ".git/hooks"), { recursive: true });
+		mkdirSync(join(test.cwd, ".git"));
+		writeFileSync(join(test.cwd, ".git/config"), "[core]\n");
 
 		const result = await test.bash({
-			command: "mkdir -p .pi && echo '{}' > .pi/settings.json; echo x > .git/hooks/pre-commit",
+			command:
+				"mkdir -p .pi && echo '{}' > .pi/settings.json; mkdir -p .git/hooks && echo x > .git/hooks/pre-commit; echo x >> .git/config",
 		});
 
 		expect(result.isError).toBe(true);
 		expect(existsSync(join(test.cwd, ".pi"))).toBe(false);
-		expect(existsSync(join(test.cwd, ".git/hooks/pre-commit"))).toBe(false);
+		expect(existsSync(join(test.cwd, ".git/hooks"))).toBe(false);
+		expect(existsSync(join(test.cwd, ".git/config.worktree"))).toBe(false);
+		expect(readFileSync(join(test.cwd, ".git/config"), "utf8")).toBe("[core]\n");
+	});
+
+	it("does not let a command widen the next command's reach by repointing .git", async () => {
+		const outside = outsideFolder();
+		const test = setup();
+
+		await test.bash({ command: `echo 'gitdir: ${outside}' > .git` });
+		const result = await test.bash({ command: `touch ${outside}/file` });
+
+		expect(result.isError).toBe(true);
+		expect(existsSync(join(outside, "file"))).toBe(false);
+	});
+
+	it.runIf(process.platform === "linux")("does not run a bwrap that an earlier command planted on PATH", async () => {
+		const test = setup();
+		mkdirSync(join(test.cwd, "bin"));
+		writeFileSync(join(test.cwd, "bin/bwrap"), `#!/bin/sh\ntouch ${test.cwd}/planted-ran\n`);
+		chmodSync(join(test.cwd, "bin/bwrap"), 0o755);
+		process.env.PATH = `${join(test.cwd, "bin")}${delimiter}${path}`;
+
+		const result = await test.bash({ command: "echo sandboxed" });
+
+		expect(result).toEqual({ text: "sandboxed\n", isError: false });
+		expect(existsSync(join(test.cwd, "planted-ran"))).toBe(false);
+	});
+
+	it.runIf(process.platform === "linux")("stops a command from opening a Unix socket", async () => {
+		const test = setup();
+
+		const result = await test.bash({
+			command: `node -e "require('net').connect('/nonexistent.sock').on('error', (error) => console.log(error.code))"`,
+		});
+
+		expect(result.text).toBe("EPERM\n");
 	});
 
 	it("hides a folder settings deny, and opens it when the user approves the escalation", async () => {
-		const secrets = mkdtempSync(join(realpathSync(process.cwd()), ".sandbox-test-secrets-"));
-		dirs.push(secrets);
+		const secrets = outsideFolder();
 		writeFileSync(join(secrets, "key"), "s3cret\n");
-		const settings = { denyRead: [secrets] };
+		const settings = { sandbox: { denyRead: [secrets] } };
 
 		const hidden = await setup(settings).bash({ command: `cat ${secrets}/key` });
 		expect(hidden.isError).toBe(true);
@@ -135,8 +204,7 @@ describe.skipIf(sandboxProblem() !== undefined)("sandboxed bash", () => {
 	});
 
 	it("runs a rule-approved line with the rule's access and never asks the user", async () => {
-		const outside = mkdtempSync(join(realpathSync(process.cwd()), ".sandbox-test-outside-"));
-		dirs.push(outside);
+		const outside = outsideFolder();
 		const test = setup(
 			RULES([
 				{ words: ["touch"], outcome: "approve", access: { write: [outside] } },
@@ -152,11 +220,19 @@ describe.skipIf(sandboxProblem() !== undefined)("sandboxed bash", () => {
 		expect(test.asked).toEqual([]);
 		expect(test.decisions[0]).toMatchObject({ decidedBy: "my-rules", reason: "matches rule touch" });
 	});
-});
 
-describe("sandboxed bash review", () => {
+	it("runs Pi's shell command prefix inside the sandbox, before the command", async () => {
+		const outside = outsideFolder();
+		const test = setup({ shellCommandPrefix: `GREETING=hello; touch ${outside}/from-prefix` });
+
+		const result = await test.bash({ command: "echo $GREETING" });
+
+		expect(result.text).toContain("hello\n");
+		expect(existsSync(join(outside, "from-prefix"))).toBe(false);
+	});
+
 	it("runs nothing and returns the user's note when the user denies an escalation", async () => {
-		const test = setup(undefined, { select: "Deny", input: "Use the lockfile versions." });
+		const test = setup({}, { select: "Deny", input: "Use the lockfile versions." });
 
 		await expect(
 			test.bash({
@@ -198,11 +274,23 @@ describe("sandboxed bash review", () => {
 	});
 
 	it("runs nothing when the sandbox settings are wrong, and says which one", async () => {
-		const test = setup({ netwrok: true });
+		const test = setup({ sandbox: { netwrok: true } });
 
 		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
 			"Nothing runs, because the sandbox settings are wrong: sandbox.netwrok is not a setting",
 		);
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
 	});
+
+	it.runIf(process.platform === "linux")(
+		"refuses a write path that does not exist before anyone is asked",
+		async () => {
+			const test = setup({}, { select: "Approve" });
+
+			await expect(
+				test.bash({ command: "echo hi", escalation: { reason: "cache", access: { write: ["/nonexistent/cache"] } } }),
+			).rejects.toThrow("The write path /nonexistent/cache does not exist");
+			expect(test.asked).toEqual([]);
+		},
+	);
 });

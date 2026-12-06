@@ -51,15 +51,7 @@ export async function review(request: ReviewRequest, stages: readonly Stage[]): 
 	const decided = { requestId: request.id, context };
 
 	for (const stage of stages) {
-		let outcome: StageOutcome;
-		try {
-			outcome = await stage.review(request, context);
-		} catch (error) {
-			const message = `stage failed: ${error instanceof Error ? error.message : String(error)}`;
-			if (stage.onError === "deny") return { ...decided, decision: "deny", decidedBy: stage.id, reason: message };
-			context.push({ stage: stage.id, data: { error: message } });
-			continue;
-		}
+		const outcome = await outcomeOf(stage, request, context);
 
 		if (outcome.outcome === "pass") {
 			if (outcome.context !== undefined) context.push({ stage: stage.id, data: outcome.context });
@@ -73,4 +65,15 @@ export async function review(request: ReviewRequest, stages: readonly Stage[]): 
 	}
 
 	return { ...decided, decision: "deny", decidedBy: PIPELINE, reason: "no stage decided" };
+}
+
+async function outcomeOf(stage: Stage, request: ReviewRequest, context: ReviewContext): Promise<StageOutcome> {
+	try {
+		return await stage.review(request, context);
+	} catch (error) {
+		const message = `stage failed: ${error instanceof Error ? error.message : String(error)}`;
+		return stage.onError === "deny"
+			? { outcome: "deny", reason: message }
+			: { outcome: "pass", context: { error: message } };
+	}
 }

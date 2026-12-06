@@ -32,6 +32,7 @@ describe("readCommandLine", () => {
 		["a glob", "ls *.ts"],
 		["a brace expansion", "ls {a,b}"],
 		["a tilde path", "ls ~/code"],
+		["an escape-decoding quote", "ls $'a\\x62'"],
 		["a subshell", "(git status)"],
 		["a loop", "for i in 1 2; do git status; done"],
 		["a function", "f() { git status; }; f"],
@@ -42,6 +43,13 @@ describe("readCommandLine", () => {
 		["a broken substitution", "echo $(a &&)"],
 	])("does not call a line with %s plain", (_name, source) => {
 		expect(readCommandLine(source).plain).toBe(false);
+	});
+
+	it("reads a quoted spelling of a word as the word, without calling the line plain", () => {
+		expect(readCommandLine("g'i't $'pu\\x73h' \"--force\" ~/repo")).toEqual({
+			plain: false,
+			commands: [["git", "push", "--force", "~/repo"]],
+		});
 	});
 
 	it("still finds the commands inside a line that is not plain", () => {

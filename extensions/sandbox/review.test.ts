@@ -115,6 +115,19 @@ describe("review", () => {
 		});
 	});
 
+	it("records the failure of a context-only stage and keeps going", async () => {
+		const decision = await review(REQUEST, [
+			stage("model", fails, { contextOnly: true }),
+			stage("human", { outcome: "approve", access: "full", reason: "ok" }),
+		]);
+
+		expect(decision).toMatchObject({
+			decision: "approve",
+			decidedBy: "human",
+			context: [{ stage: "model", data: { outcome: "deny", reason: "stage failed: model timed out" } }],
+		});
+	});
+
 	it("moves past a failed stage that is set to pass, leaving the error in context", async () => {
 		const decision = await review(REQUEST, [
 			stage("model", fails, { onError: "pass" }),
