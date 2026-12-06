@@ -42,15 +42,25 @@ async function askHuman(prompter: Prompter, request: ReviewRequest, context: Rev
 	const question = [
 		`Run this command with ${describeAccess(access)}?`,
 		"",
-		request.command,
-		...(request.escalation === null ? [] : ["", `Reason: ${request.escalation.reason}`]),
-		...context.map((entry) => `${entry.stage}: ${JSON.stringify(entry.data)}`),
+		clip(request.command, 10, 600),
+		...(request.escalation === null ? [] : ["", `Reason: ${clip(request.escalation.reason, 3, 300)}`]),
+		...context.slice(0, 5).map((entry) => `${entry.stage}: ${clip(JSON.stringify(entry.data), 1, 200)}`),
 	].join("\n");
 
 	const choice = await prompter.select(question, [APPROVE, DENY]);
 	if (choice === APPROVE) return { outcome: "approve", access, reason: "approved by user" };
-	if (choice === undefined) return { outcome: "deny", reason: "dismissed by user" };
+	if (choice === undefined) return { outcome: "deny", reason: "The user dismissed the question." };
 
 	const note = await prompter.input("Tell the model why (optional)");
-	return { outcome: "deny", reason: note?.trim() || "denied by user" };
+	return { outcome: "deny", reason: note?.trim() || "The user denied the request without a note." };
+}
+
+/** Cuts text so the question and the choices stay on screen with it. The whole command is in the tool call itself. */
+function clip(text: string, maxLines: number, maxChars: number): string {
+	const lines = text.split("\n");
+	const kept = lines.slice(0, maxLines).join("\n").slice(0, maxChars);
+	if (kept.length === text.length) return text;
+
+	const hiddenLines = lines.length - kept.split("\n").length;
+	return `${kept}\n… ${hiddenLines > 0 ? `${hiddenLines} more lines` : "more"} not shown here`;
 }

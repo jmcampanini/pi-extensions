@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import type { SandboxPolicy } from "./policy.ts";
 
 /**
@@ -11,11 +12,17 @@ const LAUNCH_SERVICES = [
 	"com.apple.coreservices.appleevents",
 ];
 
-/** A `sandbox-exec` profile that gives a command the reach `policy` describes. Later rules win over earlier ones. */
+/**
+ * A `sandbox-exec` profile that gives a command the reach `policy` describes. Later rules win over earlier ones.
+ * Seatbelt matches a path as it is spelled at the time of the call, so a folder above a hidden or protected path
+ * must stay where it is: once moved, everything in it would be reached under a path no rule names.
+ */
 export function seatbeltProfile(policy: SandboxPolicy): string {
 	const paths = (list: readonly string[]): string => list.map((path) => `(subpath ${quote(path)})`).join(" ");
 	const rule = (action: string, list: readonly string[]): string[] =>
 		list.length > 0 ? [`(${action} ${paths(list)})`] : [];
+
+	const held = [...new Set([...policy.denyRead, ...policy.readOnly.map((kept) => kept.path)].flatMap(foldersAbove))];
 
 	return [
 		"(version 1)",
@@ -40,7 +47,15 @@ export function seatbeltProfile(policy: SandboxPolicy): string {
 				? `(deny file-write* (subpath ${quote(path)}))`
 				: `(deny file-write* (require-all (subpath ${quote(path)}) (require-not (subpath ${quote(except)}))))`,
 		),
+		...(held.length > 0
+			? [`(deny file-write-unlink ${held.map((path) => `(literal ${quote(path)})`).join(" ")})`]
+			: []),
 	].join("\n");
+}
+
+function foldersAbove(path: string): string[] {
+	const parent = dirname(path);
+	return parent === dirname(parent) ? [] : [parent, ...foldersAbove(parent)];
 }
 
 function quote(text: string): string {

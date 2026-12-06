@@ -60,6 +60,23 @@ describe("the human stage", () => {
 		expect(asked.input).toEqual([]);
 	});
 
+	it("cuts a long command and reason so the question stays on screen, and says how much is hidden", async () => {
+		const { stage, asked } = human({ select: "Approve" });
+		const command = Array.from({ length: 40 }, (_, line) => `echo line-${line + 1}`).join("\n");
+
+		await stage.review({ ...PLAIN, command, escalation: { reason: "r".repeat(400), access: "full" } }, []);
+
+		expect(asked.select[0]!.split("\n")).toEqual([
+			"Run this command with no sandbox?",
+			"",
+			...Array.from({ length: 10 }, (_, line) => `echo line-${line + 1}`),
+			"… 30 more lines not shown here",
+			"",
+			`Reason: ${"r".repeat(300)}`,
+			"… more not shown here",
+		]);
+	});
+
 	it("denies with the note the user types", async () => {
 		const { stage } = human({ select: "Deny", input: "  Use the lockfile versions.  " });
 
@@ -69,18 +86,18 @@ describe("the human stage", () => {
 	it("denies without a note when the user leaves the note empty or dismisses it", async () => {
 		expect(await human({ select: "Deny", input: "" }).stage.review(ESCALATED, [])).toEqual({
 			outcome: "deny",
-			reason: "denied by user",
+			reason: "The user denied the request without a note.",
 		});
 		expect(await human({ select: "Deny" }).stage.review(ESCALATED, [])).toEqual({
 			outcome: "deny",
-			reason: "denied by user",
+			reason: "The user denied the request without a note.",
 		});
 	});
 
 	it("denies without asking for a note when the user dismisses the question", async () => {
 		const { stage, asked } = human({});
 
-		expect(await stage.review(ESCALATED, [])).toEqual({ outcome: "deny", reason: "dismissed by user" });
+		expect(await stage.review(ESCALATED, [])).toEqual({ outcome: "deny", reason: "The user dismissed the question." });
 		expect(asked.input).toEqual([]);
 	});
 

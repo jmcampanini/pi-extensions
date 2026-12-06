@@ -82,7 +82,7 @@ describe("review", () => {
 			requestId: "req-1",
 			decision: "deny",
 			decidedBy: "pipeline",
-			reason: "no stage decided",
+			reason: "No stage decided.",
 			context: [],
 		});
 	});
@@ -110,7 +110,7 @@ describe("review", () => {
 			requestId: "req-1",
 			decision: "deny",
 			decidedBy: "model",
-			reason: "stage failed: model timed out",
+			reason: "The stage failed: model timed out",
 			context: [],
 		});
 	});
@@ -124,7 +124,7 @@ describe("review", () => {
 		expect(decision).toMatchObject({
 			decision: "approve",
 			decidedBy: "human",
-			context: [{ stage: "model", data: { outcome: "deny", reason: "stage failed: model timed out" } }],
+			context: [{ stage: "model", data: { outcome: "deny", reason: "The stage failed: model timed out" } }],
 		});
 	});
 
@@ -137,7 +137,7 @@ describe("review", () => {
 		expect(decision).toMatchObject({
 			decision: "approve",
 			decidedBy: "human",
-			context: [{ stage: "model", data: { error: "stage failed: model timed out" } }],
+			context: [{ stage: "model", data: { error: "The stage failed: model timed out" } }],
 		});
 	});
 });

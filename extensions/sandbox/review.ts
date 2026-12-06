@@ -64,14 +64,14 @@ export async function review(request: ReviewRequest, stages: readonly Stage[]): 
 		}
 	}
 
-	return { ...decided, decision: "deny", decidedBy: PIPELINE, reason: "no stage decided" };
+	return { ...decided, decision: "deny", decidedBy: PIPELINE, reason: "No stage decided." };
 }
 
 async function outcomeOf(stage: Stage, request: ReviewRequest, context: ReviewContext): Promise<StageOutcome> {
 	try {
 		return await stage.review(request, context);
 	} catch (error) {
-		const message = `stage failed: ${error instanceof Error ? error.message : String(error)}`;
+		const message = `The stage failed: ${error instanceof Error ? error.message : String(error)}`;
 		return stage.onError === "deny"
 			? { outcome: "deny", reason: message }
 			: { outcome: "pass", context: { error: message } };

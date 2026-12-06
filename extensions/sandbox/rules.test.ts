@@ -58,7 +58,7 @@ describe("reviewWithRules", () => {
 	it("denies over an approve rule that also matches", () => {
 		expect(reviewWithRules(RULES, "git push --force origin main")).toEqual({
 			outcome: "deny",
-			reason: "matches rule git push --force",
+			reason: "The command matches the rule git push --force.",
 		});
 	});
 

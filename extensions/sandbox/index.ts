@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { type Engine, findEngine } from "./engine.ts";
 import { sandboxBlockHint } from "./hint.ts";
 import { absolutePath, resolvePolicy } from "./policy.ts";
-import { type Escalation, review } from "./review.ts";
+import { type Escalation, PIPELINE, review } from "./review.ts";
 import { run } from "./run.ts";
 import { readSandboxSettings } from "./settings.ts";
 import { buildStages, type Prompter } from "./stages.ts";
@@ -17,6 +17,7 @@ export const DECISION_ENTRY = "sandbox-decision";
 const SANDBOX_DESCRIPTION = [
 	"Commands run inside a sandbox. Unless the user's settings say otherwise, a sandboxed command has no network access, can write only inside the working directory and /tmp, and cannot read some credential folders.",
 	'To run a command the sandbox would block, send `escalation` with a `reason` and the `access` it needs. Ask for specific access where you can: `network`, `write` paths, and `read` paths, where every write path must already exist. Ask for "full" only when the command cannot work inside a sandbox at all.',
+	"The git folder's `config` and `hooks` and the project's `.pi` folder can be written only with \"full\". A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.",
 	"An escalation is reviewed before the command runs, sometimes by the user. A denial comes back with the reviewer's reason.",
 ].join(" ");
 
@@ -50,6 +51,14 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	const described = createBashToolDefinition(process.cwd());
 	let engine: Engine | { problem: string } | undefined;
 
+	pi.on("session_start", (_event, ctx) => {
+		try {
+			readSettings(pi);
+		} catch (error) {
+			if (ctx.hasUI) ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
+		}
+	});
+
 	pi.registerTool({
 		...described,
 		description: `${described.description} ${SANDBOX_DESCRIPTION}`,
@@ -64,6 +73,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			engine ??= findEngine(resolvePolicy(settings, "sandbox", where).write);
 			if ("problem" in engine) throw new Error(`Nothing runs, because the sandbox cannot start. ${engine.problem}`);
 
+			const absolute = (path: string): string => absolutePath(path, where);
 			const asked: Escalation | null =
 				escalation === undefined
 					? null
@@ -74,12 +84,12 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 									? "full"
 									: {
 											network: escalation.access.network ?? false,
-											write: escalation.access.write ?? [],
-											read: escalation.access.read ?? [],
+											write: (escalation.access.write ?? []).map(absolute),
+											read: (escalation.access.read ?? []).map(absolute),
 										},
 						};
 			if (asked !== null && asked.access !== "full" && process.platform === "linux") {
-				const missing = asked.access.write.find((path) => !existsSync(absolutePath(path, where)));
+				const missing = asked.access.write.find((path) => !existsSync(path));
 				if (missing !== undefined) {
 					throw new Error(
 						`The write path ${missing} does not exist, and the sandbox can open only paths that do. Ask for a folder that exists.`,
@@ -98,7 +108,12 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			const decision = await review(request, buildStages(settings.stages, prompter));
 			if (signal?.aborted) throw new Error("Command aborted");
 			pi.appendEntry(DECISION_ENTRY, decision);
-			if (decision.decision === "deny") throw new Error(`Denied by ${decision.decidedBy}. ${decision.reason}`);
+			if (decision.decision === "deny") {
+				const nobodyToAsk = decision.decidedBy === PIPELINE && !ctx.hasUI;
+				throw new Error(
+					`Denied by ${decision.decidedBy}. ${decision.reason}${nobodyToAsk ? " Pi has no screen to ask the user on in this mode, so only a rule can approve an escalation." : ""}`,
+				);
+			}
 
 			const { shellPath, shellCommandPrefix } = pi.getSettings();
 			const prefix = shellCommandPrefix === undefined ? {} : { commandPrefix: shellCommandPrefix };
@@ -138,11 +153,10 @@ function readSettings(pi: ExtensionAPI) {
 	try {
 		return readSandboxSettings(pi.getSettings() as Record<string, unknown>);
 	} catch (error) {
+		const problem = error instanceof Error ? error.message : String(error);
 		throw new Error(
-			`Nothing runs, because the sandbox settings are wrong: ${error instanceof Error ? error.message : String(error)}.`,
-			{
-				cause: error,
-			},
+			`Nothing runs, because the sandbox settings are wrong: ${problem}. Fix the sandbox section of ~/.pi/agent/settings.json or the project's .pi/settings.json, then run /reload.`,
+			{ cause: error },
 		);
 	}
 }

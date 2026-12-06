@@ -99,6 +99,12 @@ describe("readSandboxSettings", () => {
 			{ sandbox: { stages: [{ id: "a", type: "human", onError: null }] } },
 			"sandbox.stages[0].onError must be",
 		],
+		["an empty list of stages", { sandbox: { stages: [] } }, "sandbox.stages is empty"],
+		[
+			"a rule with an unknown outcome and an access",
+			stage({ words: ["ls"], outcome: "allow", access: "full" }),
+			"rules[0].outcome must be",
+		],
 		["a rule with no words", stage({ words: [], outcome: "deny" }), "rules[0].words must be"],
 		["a rule with words as a string", stage({ words: "git push", outcome: "deny" }), "rules[0].words must be"],
 		["a rule with an unknown outcome", stage({ words: ["ls"], outcome: "allow" }), "rules[0].outcome must be"],

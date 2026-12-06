@@ -46,8 +46,13 @@ function setup(settings: Record<string, unknown> = {}, human?: Answers) {
 function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: Answers) {
 	const decisions: Decision[] = [];
 	const asked: string[] = [];
+	const notified: string[] = [];
 	let tool: ToolDefinition | undefined;
+	let started: ((event: unknown, ctx: unknown) => void) | undefined;
 	sandboxExtension({
+		on: (event: string, handler: (event: unknown, ctx: unknown) => void) => {
+			if (event === "session_start") started = handler;
+		},
 		registerTool: (definition: ToolDefinition) => {
 			tool = definition;
 		},
@@ -61,6 +66,9 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		cwd,
 		hasUI: human !== undefined,
 		ui: {
+			notify: (message: string, type: string) => {
+				notified.push(`${type}: ${message}`);
+			},
 			select: async (title: string) => {
 				asked.push(title);
 				return human?.select;
@@ -74,6 +82,8 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		cwd,
 		decisions,
 		asked,
+		notified,
+		start: () => started?.({ type: "session_start" }, ctx),
 		bash: async (params: { command: string; timeout?: number; escalation?: unknown }, signal?: AbortSignal) => {
 			const result = await tool!.execute("call-1", params as never, signal, undefined, ctx as never);
 			return {
@@ -151,6 +161,24 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(existsSync(join(test.cwd, ".git/hooks"))).toBe(false);
 		expect(existsSync(join(test.cwd, ".git/config.worktree"))).toBe(false);
 		expect(readFileSync(join(test.cwd, ".git/config"), "utf8")).toBe("[core]\n");
+	});
+
+	it("keeps a path protected when a command moves the folder above it", async () => {
+		const test = setup({ sandbox: { denyRead: ["secret"] } });
+		const moved = `${test.cwd}-moved`;
+		dirs.push(moved);
+		mkdirSync(join(test.cwd, ".git/hooks"), { recursive: true });
+		mkdirSync(join(test.cwd, "secret"));
+		writeFileSync(join(test.cwd, "secret/key"), "s3cret\n");
+
+		await test.bash({ command: "mv .git aside; echo x > aside/hooks/pre-commit; mv aside .git; true" });
+		const result = await test.bash({
+			command: `cd / && mv ${test.cwd} ${moved}; mkdir ${moved}/.pi; cat ${moved}/secret/key; mv ${moved} ${test.cwd}; true`,
+		});
+
+		expect(result.text).not.toContain("s3cret");
+		expect(existsSync(join(test.cwd, ".git/hooks/pre-commit"))).toBe(false);
+		expect(existsSync(join(test.cwd, ".pi"))).toBe(false);
 	});
 
 	it("does not let a command widen the next command's reach by repointing .git", async () => {
@@ -337,7 +365,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		const test = setup();
 
 		await expect(test.bash({ command: "echo hi", escalation: { reason: "why not", access: "full" } })).rejects.toThrow(
-			"Denied by pipeline. no stage decided",
+			"Denied by pipeline. No stage decided. Pi has no screen to ask the user on in this mode, so only a rule can approve an escalation.",
 		);
 	});
 
@@ -358,13 +386,36 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(test.asked).toEqual([]);
 	});
 
-	it("runs nothing when the sandbox settings are wrong, and says which one", async () => {
-		const test = setup({ sandbox: { netwrok: true } });
+	it("runs nothing when the sandbox settings are wrong, and says which one and how to fix it", async () => {
+		const test = setup({ sandbox: { netwrok: true } }, {});
+		const problem =
+			"Nothing runs, because the sandbox settings are wrong: sandbox.netwrok is not a setting; the settings here are network, write, denyRead, stages. Fix the sandbox section of ~/.pi/agent/settings.json or the project's .pi/settings.json, then run /reload.";
 
-		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
-			"Nothing runs, because the sandbox settings are wrong: sandbox.netwrok is not a setting",
-		);
+		test.start();
+		expect(test.notified).toEqual([`error: ${problem}`]);
+
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it("says nothing at the start of a session when the settings are fine", () => {
+		const test = setup({}, {});
+
+		test.start();
+
+		expect(test.notified).toEqual([]);
+	});
+
+	it("shows the user the full path of a relative path the model asked for", async () => {
+		const test = setup({}, { select: "Deny" });
+		mkdirSync(join(test.cwd, "cache"));
+
+		await expect(
+			test.bash({ command: "echo hi", escalation: { reason: "cache", access: { write: ["cache"] } } }),
+		).rejects.toThrow("Denied by human.");
+		expect(test.asked).toEqual([
+			`Run this command with the sandbox plus write ${test.cwd}/cache?\n\necho hi\n\nReason: cache`,
+		]);
 	});
 
 	it.runIf(process.platform === "linux")(

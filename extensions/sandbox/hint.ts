@@ -2,7 +2,9 @@ const FILE_SIGNS = [
 	/operation not permitted/i,
 	/permission denied/i,
 	/read-only file system/i,
-	/\b(EACCES|EPERM|EROFS)\b/,
+	// Replacing a protected file, as `git config` does, fails this way on Linux.
+	/device or resource busy/i,
+	/\b(EACCES|EPERM|EROFS|EBUSY)\b/,
 ];
 const NETWORK_SIGNS = [
 	/could not resolve host/i,
@@ -13,6 +15,8 @@ const NETWORK_SIGNS = [
 	/network is unreachable/i,
 	/\b(EAI_AGAIN|ENETUNREACH|ENOTFOUND)\b/,
 ];
+/** The program that reports the error, when it was started by its full path, as the sandbox starts the shell. */
+const PROGRAM_NAME = /^\/[^\s:]+: /;
 const ABSOLUTE_PATH = /(?:^|[\s'"`(=:])(\/(?!\/)[^\s'"`():,;]*[^\s'"`():,;.])/;
 
 /**
@@ -25,7 +29,7 @@ export function sandboxBlockHint(output: string, sandbox: { network: boolean }):
 
 	const blockedFile = lines.find((line) => FILE_SIGNS.some((sign) => sign.test(line)));
 	if (blockedFile !== undefined) {
-		const path = ABSOLUTE_PATH.exec(blockedFile)?.[1];
+		const path = ABSOLUTE_PATH.exec(blockedFile.replace(PROGRAM_NAME, ""))?.[1];
 		return `This looks like a sandbox block${path === undefined ? "" : ` on ${path}`}. ${retry}`;
 	}
 	if (!sandbox.network && lines.some((line) => NETWORK_SIGNS.some((sign) => sign.test(line)))) {

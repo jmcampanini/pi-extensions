@@ -53,6 +53,7 @@ describe("seatbeltProfile", () => {
 				'(allow file-write* (subpath "/Users/me/.ssh/known_hosts"))',
 				'(deny file-write* (subpath "/repo/.pi"))',
 				'(deny file-write* (subpath "/repo/.git/config"))',
+				'(deny file-write-unlink (literal "/Users/me") (literal "/Users") (literal "/repo") (literal "/repo/.git"))',
 			].join("\n"),
 		);
 	});
@@ -69,9 +70,10 @@ describe("seatbeltProfile", () => {
 			],
 		});
 
-		expect(profile.split("\n").slice(-2)).toEqual([
+		expect(profile.split("\n").slice(-3)).toEqual([
 			'(deny file-write* (require-all (subpath "/main/.git/worktrees") (require-not (subpath "/main/.git/worktrees/mine"))))',
 			'(deny file-write* (subpath "/main/.git/worktrees/mine/config.worktree"))',
+			'(deny file-write-unlink (literal "/main/.git") (literal "/main") (literal "/main/.git/worktrees/mine") (literal "/main/.git/worktrees"))',
 		]);
 	});
 

@@ -10,17 +10,21 @@ describe("sandboxBlockHint", () => {
 		["ls: cannot open directory '/home/me/.ssh': Permission denied", "/home/me/.ssh"],
 		["bash: line 1: /repo/.git/hooks/pre-commit: Read-only file system", "/repo/.git/hooks/pre-commit"],
 		["cp: cannot create regular file '/etc/hosts.': Operation not permitted", "/etc/hosts"],
+		["/bin/bash: line 1: /repo/.git/config: Read-only file system", "/repo/.git/config"],
+		["/bin/bash: /Users/me/outside.txt: Operation not permitted", "/Users/me/outside.txt"],
+		["error: could not write config file /repo/.git/config: Device or resource busy", "/repo/.git/config"],
 	])("names the blocked path in %j", (line, path) => {
 		expect(sandboxBlockHint(`building\n${line}\ndone`, { network: false })).toBe(
 			`This looks like a sandbox block on ${path}. ${RETRY}`,
 		);
 	});
 
-	it("gives the hint without a path when the error names none", () => {
-		expect(sandboxBlockHint("fatal: Permission denied", { network: false })).toBe(
-			`This looks like a sandbox block. ${RETRY}`,
-		);
-	});
+	it.each(["fatal: Permission denied", "/bin/bash: line 1: .pi/settings.json: Read-only file system"])(
+		"gives the hint without a path when the error names no absolute one, as in %j",
+		(line) => {
+			expect(sandboxBlockHint(line, { network: false })).toBe(`This looks like a sandbox block. ${RETRY}`);
+		},
+	);
 
 	it.each([
 		"curl: (6) Could not resolve host: example.com",

@@ -20,7 +20,8 @@ export function reviewWithRules(rules: readonly Rule[], command: string): StageO
 	const matching = line.commands.map((words) => rules.filter((rule) => startsWith(words, rule.words)));
 
 	for (const rule of matching.flat()) {
-		if (rule.outcome === "deny") return { outcome: "deny", reason: rule.reason ?? `matches rule ${name(rule)}` };
+		if (rule.outcome === "deny")
+			return { outcome: "deny", reason: rule.reason ?? `The command matches the rule ${name(rule)}.` };
 	}
 	if (!line.plain) return { outcome: "pass" };
 

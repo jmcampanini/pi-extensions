@@ -41,6 +41,8 @@ export function readSandboxSettings(settings: Record<string, unknown>): SandboxS
 			? DEFAULT_SANDBOX_SETTINGS.stages
 			: array(section.stages, "sandbox.stages").map(readStage);
 
+	if (stages.length === 0)
+		throw new Error("sandbox.stages is empty, so nothing could ever be approved; list at least one stage");
 	const duplicate = stages.find((stage, index) => stages.findIndex((other) => other.id === stage.id) !== index);
 	if (duplicate) throw new Error(`sandbox.stages has two stages with the id "${duplicate.id}"`);
 
@@ -90,6 +92,9 @@ function readRule(raw: unknown, at: string): Rule {
 
 	const words = rule.words;
 	if (!isStringArray(words) || words.length === 0) throw new Error(`${at}.words must be a non-empty array of strings`);
+	if (rule.outcome !== "approve" && rule.outcome !== "deny" && rule.outcome !== "helper") {
+		throw new Error(`${at}.outcome must be "approve", "deny", or "helper"`);
+	}
 	if (rule.outcome !== "approve" && rule.access !== undefined)
 		throw new Error(`${at}.access belongs only on an "approve" rule`);
 	if (rule.outcome !== "deny" && rule.reason !== undefined)
@@ -109,8 +114,6 @@ function readRule(raw: unknown, at: string): Rule {
 		}
 		case "helper":
 			return { words, outcome: "helper" };
-		default:
-			throw new Error(`${at}.outcome must be "approve", "deny", or "helper"`);
 	}
 }
 

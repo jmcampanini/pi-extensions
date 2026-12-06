@@ -60,11 +60,13 @@ Under a `sandbox` key in `~/.pi/agent/settings.json` or `.pi/settings.json`. A f
 - `network` lets every sandboxed command reach the network.
 - `write` lists the paths a sandboxed command can write to. Everything else is read-only.
 - `denyRead` lists the paths a sandboxed command cannot read.
-- `stages` is the pipeline. Stage ids must be unique.
+- `stages` is the pipeline. Stage ids must be unique, and the list cannot be empty.
+
+A list you set replaces the default list, so repeat the defaults you want to keep. A `denyRead` of your own that leaves out `~/.ssh` no longer hides it.
 
 Every stage entry also accepts `onError` (`"deny"` or `"pass"`, default `"deny"`), which says what a stage that throws counts as, and `contextOnly` (default `false`), which records the stage's approve or deny as context and lets the review continue.
 
-A setting that is present and wrong, including a misspelled key, stops every `bash` call with a message naming it. Nothing is dropped silently, because a dropped deny rule or a rule that falls back to `"full"` changes what runs without a sandbox.
+A setting that is present and wrong, including a misspelled key, stops every `bash` call with a message naming it, and the same message appears when a session starts. Nothing is dropped silently, because a dropped deny rule or a rule that falls back to `"full"` changes what runs without a sandbox. Pi reads settings when a session starts, so run `/reload` after a fix.
 
 
 ## Stages
@@ -73,14 +75,14 @@ A setting that is present and wrong, including a misspelled key, stops every `ba
 |---|---|
 | `rules` | Decides from the command's words, using the rules you write. |
 | `sandbox-by-default` | Approves a command that carries no escalation, to run in the default sandbox. Passes an escalation on. |
-| `human` | Asks you to approve or deny, showing the command, the access asked, the model's reason, and any context. Passes when Pi has no screen to ask on, as in print and JSON modes. |
+| `human` | Asks you to approve or deny, showing the access asked, the command, the model's reason, and any context. Paths are shown in full, and a long command or reason is cut so the question stays on screen. Passes when Pi has no screen to ask on, as in print and JSON modes. |
 
 When you approve, the command runs with exactly the access that was asked. When you deny, a second prompt takes an optional note, and the note becomes the reason the model receives. Dismissing the question denies without a note.
 
 
 ### Rules
 
-A rule matches any command that starts with its `words`.
+A rule matches any command that starts with its `words`. Each element is one word as the shell sees it, so `"-sS https://example.org"` written as one element matches nothing.
 
 ```json
 {
@@ -114,7 +116,7 @@ An approving rule takes the whole line out of the default sandbox, helpers inclu
 
 ## The sandbox
 
-A sandboxed command can read the whole machine except the `denyRead` paths, and can write only to the `write` paths. Two additions are built in:
+A sandboxed command can read the whole machine except the `denyRead` paths, and can write only to the `write` paths. These additions are built in:
 
 - The repository's git folder is writable, including the shared one of a linked worktree that sits outside the project, so commits work. A worktree's `.git` file is believed only when the folder it points at names the worktree back, so a command cannot repoint it to open another folder.
 - The project's `.pi` folder and the git folder's `hooks`, `config`, and `config.worktree` stay read-only, because each can make a later command run outside the sandbox. The records git keeps of other worktrees stay read-only too, so a command changes only the worktree it runs in. Only `"full"` access can write to them.
@@ -126,7 +128,7 @@ Access granted by an approval adds to this for one command. A granted path that 
 
 ## What the model sees
 
-- A denial reads `Denied by <stage id>. <reason>`.
+- A denial reads `Denied by <stage id>. <reason>`. When no stage decided, the stage id is `pipeline`.
 - When a sandboxed command fails and its output looks like a block, one line is appended, such as `This looks like a sandbox block on /home/me/.npm/_cacache. Re-send with an escalation if the command needs more access.`
 - Context stays between the stages. The model never sees it.
 
@@ -140,6 +142,8 @@ Each decision is also saved in the session file as a `sandbox-decision` entry, w
 - When the sandbox cannot start, every `bash` call fails with the cause. Bubblewrap needs unprivileged user namespaces, which some distributions turn off.
 - On Linux a `denyRead` folder appears as an empty folder that cannot be listed, and a `denyRead` file reads as empty. A `write` path that does not exist is skipped.
 - A helper in an approved line gets that line's access.
+- On Linux a process a sandboxed command leaves running in the background is stopped when the command returns. A dev server or watcher that must keep running needs `"full"` access. On macOS such a process keeps running inside the sandbox, and one that started its own session also outlives a timeout.
+- On macOS a sandboxed command cannot move or delete a folder that holds a `denyRead` or read-only path, which includes the project folder and the git folder. Programs that run as another user, such as `ps`, `top`, and `sudo`, do not start, and `open` waits until the call's timeout.
 - Git protection covers the default `hooks` folder and the config files. Hooks kept elsewhere through `core.hooksPath` are ordinary project files, which a sandboxed command can edit like any other. A submodule's git folder is not writable, so commits inside a submodule need an escalation.
 - On Linux `bwrap` is taken from the first `PATH` folder that a sandboxed command cannot write to, and it is started directly, with no shell in between. Programs built for a second architecture, such as 32-bit programs on a 64-bit machine, are killed inside the sandbox, and programs that need a Unix socket of their own need `"full"` access.
 - From a repository's main checkout, `git worktree add` and `git worktree remove` need `"full"` access, because they write the records of other worktrees.
