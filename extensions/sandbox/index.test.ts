@@ -465,11 +465,12 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		const file = join(test.cwd, ".pi", "settings.json");
 		mkdirSync(join(test.cwd, ".pi"));
 		writeFileSync(file, '{ "sandbox": { "network": false, } }');
-		const problem = `Nothing runs, because the sandbox settings are wrong: Pi cannot load ${file}, so it uses nothing in it (`;
+		const problem = `Nothing runs, because Pi cannot load ${file}, so it uses nothing in it (`;
 
 		test.start();
 		expect(test.notified).toHaveLength(1);
 		expect(test.notified[0]).toContain(problem);
+		expect(test.notified[0]).toMatch(/\)\. Fix the file, then run \/reload\.$/);
 		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
 
 		writeFileSync(file, '{ "sandbox": { "network": false } }');

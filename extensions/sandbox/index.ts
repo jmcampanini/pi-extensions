@@ -199,8 +199,9 @@ function settingsFiles(ctx: { cwd: string; isProjectTrusted(): boolean }): strin
 }
 
 function readSettings(pi: ExtensionAPI, fileProblem: string | undefined) {
+	if (fileProblem !== undefined)
+		throw new Error(`Nothing runs, because ${fileProblem}. Fix the file, then run /reload.`);
 	try {
-		if (fileProblem !== undefined) throw new Error(fileProblem);
 		return readSandboxSettings(pi.getSettings() as Record<string, unknown>);
 	} catch (error) {
 		const problem = error instanceof Error ? error.message : String(error);
