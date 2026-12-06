@@ -90,6 +90,10 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		}
 	};
 
+	// The `enabled` setting and /sandbox move this switch. Every call reads it as the call starts, because Pi can
+	// still be holding the tool it was given before a switch.
+	let on = true;
+
 	const sandboxedBash = defineTool({
 		...piBash,
 		description: `${piBash.description} ${SANDBOX_DESCRIPTION}`,
@@ -99,6 +103,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		],
 		parameters,
 		async execute(toolCallId, { command, timeout, escalation }, signal, onUpdate, ctx) {
+			const call = { command, ...(timeout === undefined ? {} : { timeout }) };
+			if (!on) return bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, call, signal, onUpdate, ctx);
+
 			const settings = settingsFor(ctx);
 			if ("problem" in settings) throw new Error(`Nothing runs, because ${settings.problem}`);
 			const where = { cwd: ctx.cwd, home: homedir() };
@@ -134,16 +141,15 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				);
 			}
 
-			const call = { command, ...(timeout === undefined ? {} : { timeout }) };
 			if (decision.access === "full") {
 				return bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, call, signal, onUpdate, ctx);
 			}
 
-			const { shellPath, shellCommandPrefix } = pi.getSettings();
+			const { shellPath, commandPrefix } = shellOptions(pi);
 			const policy = resolvePolicy(settings, decision.access, where);
 			const sandbox = engine;
 			const sandboxed = createBashToolDefinition(ctx.cwd, {
-				...(shellCommandPrefix === undefined ? {} : { commandPrefix: shellCommandPrefix }),
+				...(commandPrefix === undefined ? {} : { commandPrefix }),
 				operations: {
 					exec: async (prefixedCommand, cwd, options) => {
 						const launch = sandbox.launch(prefixedCommand, policy, shellPath);
@@ -164,22 +170,26 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 	pi.registerTool(sandboxedBash);
 
-	// While the sandbox is off, `bash` is Pi's own tool again: no sandbox, no `escalation`, and no review.
+	// While the sandbox is off, the model is shown Pi's own tool: no `escalation`, and nothing about a sandbox.
+	// Both tools run a call the same way, by the switch.
 	const plainBash = defineTool({
 		...piBash,
 		execute: (toolCallId, params, signal, onUpdate, ctx) =>
-			bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, params, signal, onUpdate, ctx),
+			sandboxedBash.execute(toolCallId, params, signal, onUpdate, ctx),
 	});
 
-	let on = true;
 	const use = (next: boolean, ctx: ExtensionContext): void => {
 		on = next;
 		pi.registerTool(on ? sandboxedBash : plainBash);
 		ctx.ui.setStatus("sandbox", on ? undefined : "sandbox off");
 	};
 
+	// A host can start one loaded copy of the extension more than once. Only the first start reads the setting,
+	// so a later one keeps what the user switched to.
+	let started = false;
 	pi.on("session_start", (_event, ctx) => {
-		if (!sandboxEnabled(pi.getSettings() as Record<string, unknown>)) use(false, ctx);
+		use(started ? on : sandboxEnabled(pi.getSettings() as Record<string, unknown>), ctx);
+		started = true;
 
 		const settings = settingsFor(ctx);
 		if (!("problem" in settings) || !ctx.hasUI) return;
@@ -223,13 +233,19 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	});
 }
 
-/** Pi's own bash tool for this folder, with the shell and the command prefix from the user's settings. */
+/** Pi's own bash tool for this folder, as Pi builds it from the user's settings. */
 function bashWithoutSandbox(pi: ExtensionAPI, cwd: string) {
+	return createBashToolDefinition(cwd, shellOptions(pi));
+}
+
+/** The user's shell and command prefix, as Pi's bash tool takes them. Like Pi, a leading `~` in the shell's path is expanded. */
+function shellOptions(pi: ExtensionAPI): { shellPath?: string; commandPrefix?: string } {
 	const { shellPath, shellCommandPrefix } = pi.getSettings();
-	return createBashToolDefinition(cwd, {
+	const fromHome = shellPath === "~" || shellPath?.startsWith("~/");
+	return {
 		...(shellCommandPrefix === undefined ? {} : { commandPrefix: shellCommandPrefix }),
-		...(shellPath === undefined ? {} : { shellPath }),
-	});
+		...(shellPath === undefined ? {} : { shellPath: fromHome ? join(homedir(), shellPath.slice(1)) : shellPath }),
+	};
 }
 
 /** The model's escalation as reviewers read it: what the model left out is filled in, and every path is absolute. */

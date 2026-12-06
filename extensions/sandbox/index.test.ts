@@ -6,6 +6,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +24,7 @@ const noSandbox = "problem" in findEngine([process.cwd(), realpathSync(tmpdir())
 
 const dirs: string[] = [];
 const path = process.env.PATH;
+const home = process.env.HOME;
 
 let agentDir: string;
 beforeAll(() => {
@@ -36,7 +38,13 @@ afterAll(() => {
 afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 	process.env.PATH = path;
+	process.env.HOME = home;
 });
+
+/** A path as one word of a shell command, whatever characters it holds. */
+function quoted(path: string): string {
+	return `'${path.replaceAll("'", "'\\''")}'`;
+}
 
 /** A folder the default sandbox cannot write to: outside the project a test runs in and outside /tmp. */
 function outsideFolder(): string {
@@ -111,8 +119,12 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		tool: () => tool!,
 		start: () => started?.({ type: "session_start" }, ctx),
 		command: (args: string) => sandboxCommand!(args, ctx),
-		bash: async (params: { command: string; timeout?: number; escalation?: unknown }, signal?: AbortSignal) => {
-			const result = await tool!.execute("call-1", params as never, signal, undefined, ctx as never);
+		bash: async (
+			params: { command: string; timeout?: number; escalation?: unknown },
+			signal?: AbortSignal,
+			held: ToolDefinition = tool!,
+		) => {
+			const result = await held.execute("call-1", params as never, signal, undefined, ctx as never);
 			return {
 				text: result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
 				isError: result.isError === true,
@@ -141,7 +153,7 @@ describe("the sandbox switch", () => {
 		const test = setup({ sandbox: { enabled: false } }, {});
 
 		test.start();
-		const result = await test.bash({ command: `echo ran > ${outside}/ran.txt` });
+		const result = await test.bash({ command: `echo ran > ${quoted(join(outside, "ran.txt"))}` });
 
 		expect(result.isError).toBe(false);
 		expect(existsSync(join(outside, "ran.txt"))).toBe(true);
@@ -192,7 +204,7 @@ describe("the sandbox switch", () => {
 
 		test.start();
 
-		expect(test.statuses).toEqual([]);
+		expect(test.statuses).toEqual([undefined]);
 		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
 	});
@@ -211,7 +223,31 @@ describe("the sandbox switch", () => {
 			"info: The sandbox is already on.",
 		]);
 		expect(test.switches).toEqual([]);
-		expect(test.statuses).toEqual([]);
+		expect(test.statuses).toEqual([undefined]);
+	});
+
+	it("keeps what the user switched to when the same copy of the extension is started again", async () => {
+		const test = setup({ sandbox: { enabled: false } }, {});
+		test.start();
+		await test.command("on");
+
+		test.start();
+
+		expect(test.statuses).toEqual(["sandbox off", undefined, undefined]);
+		expect(test.tool().description).toContain("Commands run inside a sandbox.");
+	});
+
+	it("runs with a shell from the home folder while off, as Pi's own tool does", async () => {
+		const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-home-")));
+		dirs.push(fakeHome);
+		mkdirSync(join(fakeHome, "bin"));
+		symlinkSync("/bin/sh", join(fakeHome, "bin", "sh"));
+		process.env.HOME = fakeHome;
+		const test = setup({ shellPath: "~/bin/sh", sandbox: { enabled: false } }, {});
+
+		test.start();
+
+		expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
 	});
 });
 
@@ -557,9 +593,9 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		test.start();
 
 		await test.command("off");
-		const off = await test.bash({ command: `echo ran > ${outside}/off.txt` });
+		const off = await test.bash({ command: `echo ran > ${quoted(join(outside, "off.txt"))}` });
 		await test.command("on");
-		const on = await test.bash({ command: `echo ran > ${outside}/on.txt` });
+		const on = await test.bash({ command: `echo ran > ${quoted(join(outside, "on.txt"))}` });
 
 		expect(off.isError).toBe(false);
 		expect(existsSync(join(outside, "off.txt"))).toBe(true);
@@ -569,10 +605,50 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			"warning: The sandbox is off until you run /sandbox on or Pi loads its extensions again. bash commands run with your full access, and nothing is reviewed.",
 			"info: The sandbox is on.",
 		]);
-		expect(test.statuses).toEqual(["sandbox off", undefined]);
+		expect(test.statuses).toEqual([undefined, "sandbox off", undefined]);
 		expect(test.switches).toEqual([{ on: false }, { on: true }]);
 		expect(test.decisions.map((decision) => decision.decision)).toEqual(["approve"]);
 		expect(test.tool().description).toContain("Commands run inside a sandbox.");
+	});
+
+	it("runs a call by the switch as it stands, whichever tool Pi was still holding", async () => {
+		const outside = outsideFolder();
+		const test = setup({}, {});
+		test.start();
+		const heldWhileOn = test.tool();
+
+		await test.command("off");
+		const heldWhileOff = test.tool();
+		const afterOff = await test.bash(
+			{ command: `echo ran > ${quoted(join(outside, "off.txt"))}` },
+			undefined,
+			heldWhileOn,
+		);
+		await test.command("on");
+		const afterOn = await test.bash(
+			{ command: `echo ran > ${quoted(join(outside, "on.txt"))}` },
+			undefined,
+			heldWhileOff,
+		);
+
+		expect(afterOff.isError).toBe(false);
+		expect(existsSync(join(outside, "off.txt"))).toBe(true);
+		expect(afterOn.isError).toBe(true);
+		expect(existsSync(join(outside, "on.txt"))).toBe(false);
+		expect(test.decisions.map((decision) => decision.decision)).toEqual(["approve"]);
+	});
+
+	it("runs with a shell from the home folder inside the sandbox", async () => {
+		const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-home-")));
+		dirs.push(fakeHome);
+		mkdirSync(join(fakeHome, "bin"));
+		symlinkSync("/bin/sh", join(fakeHome, "bin", "sh"));
+		process.env.HOME = fakeHome;
+		const test = setup({ shellPath: "~/bin/sh" }, {});
+
+		test.start();
+
+		expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
 	});
 
 	it("refuses a write grant inside a path that stays read-only, before anyone is asked", async () => {
