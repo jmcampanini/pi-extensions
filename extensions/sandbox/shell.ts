@@ -26,7 +26,7 @@ export function readCommandLine(source: string): CommandLine {
 	let broken = false;
 
 	const visit = (node: SyntaxNode): void => {
-		if (node.type === "Script" && "errors" in node && (node.errors?.length ?? 0) > 0) broken = true;
+		if (node.type === "Script" && (node.errors?.length ?? 0) > 0) broken = true;
 		if (node.type === "Command") {
 			const words = leadingLiteralWords(node);
 			if (words.length > 0) commands.push(words);

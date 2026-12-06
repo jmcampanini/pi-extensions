@@ -92,12 +92,18 @@ function gitPaths(cwd: string): { write: string[]; readOnly: ProtectedPath[] } {
 }
 
 function protectedIn(shared: string, own?: string): ProtectedPath[] {
-	return [
+	const inEveryCheckout: ProtectedPath[] = [
 		{ path: join(shared, "hooks"), placeholder: "folder" },
 		{ path: join(shared, "config"), placeholder: "file" },
 		{ path: join(shared, "config.worktree"), placeholder: "file" },
-		{ path: join(shared, "worktrees"), placeholder: "folder", ...(own === undefined ? {} : { except: own }) },
-		...(own === undefined ? [] : [{ path: join(own, "config.worktree"), placeholder: "file" } as const]),
+	];
+	const worktreeRecords = join(shared, "worktrees");
+	if (own === undefined) return [...inEveryCheckout, { path: worktreeRecords, placeholder: "folder" }];
+
+	return [
+		...inEveryCheckout,
+		{ path: worktreeRecords, placeholder: "folder", except: own },
+		{ path: join(own, "config.worktree"), placeholder: "file" },
 	];
 }
 

@@ -1,4 +1,4 @@
-import { isStringArray, parseAccess } from "./access.ts";
+import { isRecord, isStringArray, parseAccess } from "./access.ts";
 import type { Rule } from "./rules.ts";
 
 export type StageSettings = { id: string; onError: "deny" | "pass"; contextOnly: boolean } & (
@@ -118,17 +118,17 @@ function readRule(raw: unknown, at: string): Rule {
 }
 
 function object(raw: unknown, at: string, known: readonly string[]): Record<string, unknown> {
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${at} must be an object`);
+	if (!isRecord(raw)) throw new Error(`${at} must be an object`);
 
 	const unknown = Object.keys(raw).find((key) => !known.includes(key));
 	if (unknown !== undefined)
 		throw new Error(`${at}.${unknown} is not a setting; the settings here are ${known.join(", ")}`);
-	return raw as Record<string, unknown>;
+	return raw;
 }
 
 function array(raw: unknown, at: string): unknown[] {
 	if (!Array.isArray(raw)) throw new Error(`${at} must be an array`);
-	return raw as unknown[];
+	return raw;
 }
 
 function optional<T>(raw: unknown, at: string, read: (raw: unknown, at: string) => T): T | undefined {

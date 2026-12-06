@@ -28,11 +28,8 @@ export interface Engine {
  * The sandbox this machine has, or why it has none. `writable` are the folders a sandboxed command can write to
  * by default: a launcher found inside one could have been planted by an earlier command, so it is passed over.
  */
-export function findEngine(
-	writable: readonly string[],
-	platform: NodeJS.Platform = process.platform,
-): Engine | { problem: string } {
-	if (platform === "darwin") {
+export function findEngine(writable: readonly string[]): Engine | { problem: string } {
+	if (process.platform === "darwin") {
 		if (kindOf(SEATBELT) !== "file")
 			return { problem: `${SEATBELT} is missing, and macOS commands are sandboxed with it.` };
 		// macOS gives each user a temp folder outside /tmp, and mktemp and most tools use it.
@@ -46,8 +43,8 @@ export function findEngine(
 			}),
 		};
 	}
-	if (platform !== "linux")
-		return { problem: `There is no sandbox for ${platform}. Only Linux and macOS are supported.` };
+	if (process.platform !== "linux")
+		return { problem: `There is no sandbox for ${process.platform}. Only Linux and macOS are supported.` };
 
 	const filter = unixSocketFilter(process.arch);
 	if (filter === undefined)
@@ -98,13 +95,17 @@ export function findEngine(
 	};
 }
 
+function inShell(command: string, shellPath: string | undefined): string[] {
+	return [shellPath ?? defaultShell(), "-c", command];
+}
+
 /**
  * Pi's own choice of shell (`/bin/bash`, else bash on PATH, else sh), made without running anything on the host:
  * a bare name is looked up again inside the sandbox.
  */
-function inShell(command: string, shellPath: string | undefined): string[] {
-	const fallback = kindOf("/bin/bash") === "file" ? "/bin/bash" : findOnPath("bash", []) === undefined ? "sh" : "bash";
-	return [shellPath ?? fallback, "-c", command];
+function defaultShell(): string {
+	if (kindOf("/bin/bash") === "file") return "/bin/bash";
+	return findOnPath("bash", []) === undefined ? "sh" : "bash";
 }
 
 function findOnPath(name: string, writable: readonly string[]): string | undefined {

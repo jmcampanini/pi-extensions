@@ -8,12 +8,12 @@ export interface SpecificAccess {
 /** How a command runs: in the default sandbox, in the sandbox with extras, or with no sandbox. */
 export type Access = "sandbox" | "full" | SpecificAccess;
 
-/** Parses an access value from settings or from the model. Returns undefined when it is not one. */
+/** Parses an access value from settings. Returns undefined when it is not one. */
 export function parseAccess(raw: unknown): Access | undefined {
 	if (raw === "sandbox" || raw === "full") return raw;
-	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+	if (!isRecord(raw)) return undefined;
 
-	const { network = false, write = [], read = [], ...unknown } = raw as Record<string, unknown>;
+	const { network = false, write = [], read = [], ...unknown } = raw;
 	if (Object.keys(unknown).length > 0) return undefined;
 	if (typeof network !== "boolean" || !isStringArray(write) || !isStringArray(read)) return undefined;
 	return { network, write, read };
@@ -46,4 +46,8 @@ export function describeAccess(access: Access): string {
 
 export function isStringArray(value: unknown): value is string[] {
 	return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }

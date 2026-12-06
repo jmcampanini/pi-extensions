@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { type Static, Type } from "typebox";
 import { type Engine, findEngine } from "./engine.ts";
 import { sandboxBlockHint } from "./hint.ts";
 import { absolutePath, resolvePolicy } from "./policy.ts";
@@ -73,21 +73,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			engine ??= findEngine(resolvePolicy(settings, "sandbox", where).write);
 			if ("problem" in engine) throw new Error(`Nothing runs, because the sandbox cannot start. ${engine.problem}`);
 
-			const absolute = (path: string): string => absolutePath(path, where);
-			const asked: Escalation | null =
-				escalation === undefined
-					? null
-					: {
-							reason: escalation.reason,
-							access:
-								escalation.access === "full"
-									? "full"
-									: {
-											network: escalation.access.network ?? false,
-											write: (escalation.access.write ?? []).map(absolute),
-											read: (escalation.access.read ?? []).map(absolute),
-										},
-						};
+			const asked = escalation === undefined ? null : resolveEscalation(escalation, where);
 			if (asked !== null && asked.access !== "full" && process.platform === "linux") {
 				const missing = asked.access.write.find((path) => !existsSync(path));
 				if (missing !== undefined) {
@@ -147,6 +133,24 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			return hint === undefined ? result : { ...result, content: [...result.content, { type: "text", text: hint }] };
 		},
 	});
+}
+
+/** The model's escalation as reviewers read it: what the model left out is filled in, and every path is absolute. */
+function resolveEscalation(
+	escalation: NonNullable<Static<typeof parameters>["escalation"]>,
+	where: { cwd: string; home: string },
+): Escalation {
+	if (escalation.access === "full") return { reason: escalation.reason, access: "full" };
+
+	const absolute = (path: string): string => absolutePath(path, where);
+	return {
+		reason: escalation.reason,
+		access: {
+			network: escalation.access.network ?? false,
+			write: (escalation.access.write ?? []).map(absolute),
+			read: (escalation.access.read ?? []).map(absolute),
+		},
+	};
 }
 
 function readSettings(pi: ExtensionAPI) {
