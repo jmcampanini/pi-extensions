@@ -15,7 +15,7 @@ describe("seatbeltProfile", () => {
 			[
 				"(version 1)",
 				"(allow default)",
-				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents"))',
+				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.pasteboard.1"))',
 				"(deny appleevent-send)",
 				"(deny network*)",
 				"(deny file-write*)",
@@ -43,7 +43,7 @@ describe("seatbeltProfile", () => {
 			[
 				"(version 1)",
 				"(allow default)",
-				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents"))',
+				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.pasteboard.1"))',
 				"(deny appleevent-send)",
 				"(deny file-write*)",
 				'(allow file-write* (subpath "/dev") (subpath "/repo") (subpath "/Users/me/.ssh/known_hosts"))',

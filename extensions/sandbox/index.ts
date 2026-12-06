@@ -25,7 +25,7 @@ const ON_MACOS = process.platform === "darwin";
 const SANDBOX_DESCRIPTION = [
 	`Commands run inside a sandbox. Unless the user's settings say otherwise, a sandboxed command has no network access, can write only inside the working directory, the repository's git folder, and ${ON_MACOS ? "/tmp and $TMPDIR" : "/tmp"}, and cannot read some credential folders.`,
 	`To run a command the sandbox would block, send \`escalation\` with a \`reason\` and the \`access\` it needs. Ask for specific access where you can: \`network\`, \`write\` paths, and \`read\` paths${ON_MACOS ? "" : ", where every write path must already exist"}. Ask for "full" only when the command cannot work inside a sandbox at all.`,
-	`The git folder's \`config\` and \`hooks\` and the project's \`.pi\` folder can be written only with "full".${ON_MACOS ? ' `open`, `osascript`, `pbcopy`, and `pbpaste` wait forever in the sandbox, so they need "full" too.' : ""} A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.`,
+	`The git folder's \`config\` and \`hooks\` and the project's \`.pi\` folder can be written only with "full".${ON_MACOS ? ' `open` and `osascript` wait forever in the sandbox, and `pbcopy` and `pbpaste` fail there, so they need "full" too.' : ""} A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.`,
 	"An escalation is reviewed before the command runs, sometimes by the user. A denial comes back with the reviewer's reason.",
 ].join(" ");
 

@@ -4,12 +4,14 @@ import type { SandboxPolicy } from "./policy.ts";
 /**
  * Mach services through which a command could ask macOS to start a program outside the sandbox: LaunchServices,
  * which `open` uses, and Apple Events. The profile allows by default, so this closes the routes with a name and
- * leaves others, such as launchd's own, open.
+ * leaves others, such as launchd's own, open. The pasteboard is closed with them, because `pbcopy` empties the
+ * user's clipboard before it stalls on the others.
  */
-const LAUNCH_SERVICES = [
+const CLOSED_SERVICES = [
 	"com.apple.coreservices.launchservicesd",
 	"com.apple.lsd.mapdb",
 	"com.apple.coreservices.appleevents",
+	"com.apple.pasteboard.1",
 ];
 
 /**
@@ -27,7 +29,7 @@ export function seatbeltProfile(policy: SandboxPolicy): string {
 	return [
 		"(version 1)",
 		"(allow default)",
-		`(deny mach-lookup ${LAUNCH_SERVICES.map((name) => `(global-name ${quote(name)})`).join(" ")})`,
+		`(deny mach-lookup ${CLOSED_SERVICES.map((name) => `(global-name ${quote(name)})`).join(" ")})`,
 		"(deny appleevent-send)",
 		...(policy.network ? [] : ["(deny network*)"]),
 		"(deny file-write*)",
