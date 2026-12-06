@@ -66,7 +66,7 @@ A list you set replaces the default list, so repeat the defaults you want to kee
 
 Every stage entry also accepts `onError` (`"deny"` or `"pass"`, default `"deny"`), which says what a stage that throws counts as, and `contextOnly` (default `false`), which records the stage's approve or deny as context and lets the review continue.
 
-A setting that is present and wrong, including a misspelled key, stops every `bash` call with a message naming it, and the same message appears when a session starts. Nothing is dropped silently, because a dropped deny rule or a rule that falls back to `"full"` changes what runs without a sandbox. A settings file that is not valid JSON counts as wrong as well: Pi skips the whole file with one warning at startup, so the extension stops `bash` until the file is fixed. Pi reads settings when a session starts, so run `/reload` after a fix.
+A setting that is present and wrong, including a misspelled key, stops every `bash` call with a message naming it, and the same message appears when a session starts. Nothing is dropped silently, because a dropped deny rule or a rule that falls back to `"full"` changes what runs without a sandbox. A settings file Pi could not load counts as wrong as well. Pi skips the whole file with one warning at startup when the file is not valid JSON or sits in a folder Pi cannot write its lock to, so the extension stops `bash` until the file is fixed and loaded again. The project's file is checked only when you trust the project, since Pi reads it only then. Pi reads settings when a session starts, so run `/reload` after a fix.
 
 
 ## Stages
@@ -75,7 +75,7 @@ A setting that is present and wrong, including a misspelled key, stops every `ba
 |---|---|
 | `rules` | Decides from the command's words, using the rules you write. |
 | `sandbox-by-default` | Approves a command that carries no escalation, to run in the default sandbox. Passes an escalation on. |
-| `human` | Asks you to approve or deny, showing the access asked, the command, the model's reason, and any context. Paths are shown in full, and a long command or reason is cut so the question stays on screen. Passes when Pi has no screen to ask on, as in print and JSON modes. |
+| `human` | Asks you to approve or deny, showing the access asked, the command, the model's reason, and what up to five earlier stages left as context. Paths are shown in full, and a long command or reason is cut so the question stays on screen, with a line that says how much was left out. Passes when Pi has no screen to ask on, as in print and JSON modes. |
 
 When you approve, the command runs with exactly the access that was asked. When you deny, a second prompt takes an optional note, and the note becomes the reason the model receives. Dismissing the question denies without a note.
 

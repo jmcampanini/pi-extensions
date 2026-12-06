@@ -14,7 +14,7 @@ import { sandboxBlockHint } from "./hint.ts";
 import { absolutePath, isInside, type ProtectedPath, resolvePolicy } from "./policy.ts";
 import { type Escalation, PIPELINE, review } from "./review.ts";
 import { run } from "./run.ts";
-import { checkSettingsFiles, readSandboxSettings } from "./settings.ts";
+import { readSandboxSettings, settingsFileProblem } from "./settings.ts";
 import { buildStages, type Prompter } from "./stages.ts";
 
 /** Custom session entry that records each decision with the context the stages left. */
@@ -63,9 +63,17 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	const described = createBashToolDefinition(process.cwd());
 	let engine: Engine | { problem: string } | undefined;
 
+	// Pi loads its settings files once for each time it loads this extension, so what was wrong with a file then
+	// stays wrong until the next /reload, even after the file is fixed on disk.
+	let files: { problem: string | undefined } | undefined;
+	const settingsFor = (ctx: { cwd: string; isProjectTrusted(): boolean }) => {
+		files ??= { problem: settingsFileProblem(settingsFiles(ctx)) };
+		return readSettings(pi, files.problem);
+	};
+
 	pi.on("session_start", (_event, ctx) => {
 		try {
-			readSettings(pi, ctx.cwd);
+			settingsFor(ctx);
 		} catch (error) {
 			if (ctx.hasUI) ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 		}
@@ -80,7 +88,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		],
 		parameters,
 		async execute(toolCallId, { command, timeout, escalation }, signal, onUpdate, ctx) {
-			const settings = readSettings(pi, ctx.cwd);
+			const settings = settingsFor(ctx);
 			const where = { cwd: ctx.cwd, home: homedir() };
 			const byDefault = resolvePolicy(settings, "sandbox", where);
 			engine ??= findEngine(byDefault.write);
@@ -178,9 +186,15 @@ function writeGrantProblem(paths: readonly string[], readOnly: readonly Protecte
 	return undefined;
 }
 
-function readSettings(pi: ExtensionAPI, cwd: string) {
+/** The settings files Pi loads here. It leaves out the project's file until the user trusts the project. */
+function settingsFiles(ctx: { cwd: string; isProjectTrusted(): boolean }): string[] {
+	const global = join(getAgentDir(), "settings.json");
+	return ctx.isProjectTrusted() ? [global, join(ctx.cwd, CONFIG_DIR_NAME, "settings.json")] : [global];
+}
+
+function readSettings(pi: ExtensionAPI, fileProblem: string | undefined) {
 	try {
-		checkSettingsFiles([join(getAgentDir(), "settings.json"), join(cwd, CONFIG_DIR_NAME, "settings.json")]);
+		if (fileProblem !== undefined) throw new Error(fileProblem);
 		return readSandboxSettings(pi.getSettings() as Record<string, unknown>);
 	} catch (error) {
 		const problem = error instanceof Error ? error.message : String(error);

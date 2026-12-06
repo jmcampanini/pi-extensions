@@ -24,8 +24,9 @@ const noSandbox = "problem" in findEngine([process.cwd(), realpathSync(tmpdir())
 const dirs: string[] = [];
 const path = process.env.PATH;
 
-const agentDir = mkdtempSync(join(tmpdir(), "sandbox-extension-agent-"));
+let agentDir: string;
 beforeAll(() => {
+	agentDir = mkdtempSync(join(tmpdir(), "sandbox-extension-agent-"));
 	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
 });
 afterAll(() => {
@@ -56,6 +57,7 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 	const decisions: Decision[] = [];
 	const asked: string[] = [];
 	const notified: string[] = [];
+	const trust = { project: true };
 	let tool: ToolDefinition | undefined;
 	let started: ((event: unknown, ctx: unknown) => void) | undefined;
 	sandboxExtension({
@@ -73,6 +75,7 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 
 	const ctx = {
 		cwd,
+		isProjectTrusted: () => trust.project,
 		hasUI: human !== undefined,
 		ui: {
 			notify: (message: string, type: string) => {
@@ -92,6 +95,7 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		decisions,
 		asked,
 		notified,
+		trust,
 		start: () => started?.({ type: "session_start" }, ctx),
 		bash: async (params: { command: string; timeout?: number; escalation?: unknown }, signal?: AbortSignal) => {
 			const result = await tool!.execute("call-1", params as never, signal, undefined, ctx as never);
@@ -182,7 +186,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		await test.bash({ command: "mv .git aside; echo x > aside/hooks/pre-commit; mv aside .git; true" });
 		const result = await test.bash({
-			command: `cd / && mv ${test.cwd} ${moved}; mkdir ${moved}/.pi; cat ${moved}/secret/key; mv ${moved} ${test.cwd}; true`,
+			command: `cd / && mv '${test.cwd}' '${moved}'; mkdir '${moved}/.pi'; cat '${moved}/secret/key'; mv '${moved}' '${test.cwd}'; true`,
 		});
 
 		expect(result.text).not.toContain("s3cret");
@@ -455,18 +459,33 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(test.asked).toEqual([]);
 	});
 
-	it("runs nothing when Pi could not read a settings file, since its deny rules went with it", async () => {
+	it("runs nothing when Pi could not load a settings file, even after the file is fixed, until Pi loads it again", async () => {
 		const test = setup({}, {});
 		const file = join(test.cwd, ".pi", "settings.json");
 		mkdirSync(join(test.cwd, ".pi"));
 		writeFileSync(file, '{ "sandbox": { "network": false, } }');
-		const problem = `Nothing runs, because the sandbox settings are wrong: Pi cannot read ${file}, so it uses nothing in it (`;
+		const problem = `Nothing runs, because the sandbox settings are wrong: Pi cannot load ${file}, so it uses nothing in it (`;
 
 		test.start();
 		expect(test.notified).toHaveLength(1);
 		expect(test.notified[0]).toContain(problem);
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
 
+		writeFileSync(file, '{ "sandbox": { "network": false } }');
 		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it("leaves the settings file of a project the user does not trust alone, as Pi does", async () => {
+		const test = setup({}, {});
+		test.trust.project = false;
+		mkdirSync(join(test.cwd, ".pi"));
+		writeFileSync(join(test.cwd, ".pi", "settings.json"), "{ not json");
+
+		test.start();
+		const result = await test.bash({ command: "echo ran" });
+
+		expect(test.notified).toEqual([]);
+		expect(result.text).toContain("ran");
 	});
 });

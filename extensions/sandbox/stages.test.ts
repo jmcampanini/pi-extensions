@@ -60,6 +60,22 @@ describe("the human stage", () => {
 		expect(asked.input).toEqual([]);
 	});
 
+	it("shows what the first five stages left and says how many more left something", async () => {
+		const { stage, asked } = human({ select: "Approve" });
+		const context = Array.from({ length: 7 }, (_, index) => ({ stage: `stage-${index + 1}`, data: index + 1 }));
+
+		await stage.review(PLAIN, context);
+
+		expect(asked.select[0]!.split("\n").slice(3)).toEqual([
+			"stage-1: 1",
+			"stage-2: 2",
+			"stage-3: 3",
+			"stage-4: 4",
+			"stage-5: 5",
+			"… 2 more notes from earlier stages not shown here",
+		]);
+	});
+
 	it("cuts a long command and reason so the question stays on screen, and says how much is hidden", async () => {
 		const { stage, asked } = human({ select: "Approve" });
 		const command = Array.from({ length: 40 }, (_, line) => `echo line-${line + 1}`).join("\n");

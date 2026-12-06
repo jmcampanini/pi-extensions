@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { isRecord, isStringArray, parseAccess } from "./access.ts";
 import type { Rule } from "./rules.ts";
 
@@ -56,19 +57,39 @@ export function readSandboxSettings(settings: Record<string, unknown>): SandboxS
 }
 
 /**
- * Throws when Pi cannot read one of its settings files. Pi warns about such a file once at startup and goes on
- * without it, which drops the file's deny rules along with everything else in it.
+ * Why Pi loaded nothing from one of its settings files, when that is so. Pi warns once at startup and goes on
+ * without the file, which drops the file's deny rules along with everything else in it.
  */
-export function checkSettingsFiles(paths: readonly string[]): void {
+export function settingsFileProblem(paths: readonly string[]): string | undefined {
 	for (const path of paths) {
-		if (!existsSync(path)) continue;
-		try {
-			const text = readFileSync(path, "utf8");
-			if (text !== "") JSON.parse(text.replace(/^\uFEFF/, ""));
-		} catch (error) {
-			const cause = error instanceof Error ? error.message : String(error);
-			throw new Error(`Pi cannot read ${path}, so it uses nothing in it (${cause})`, { cause: error });
-		}
+		const why = whyPiSkips(path);
+		if (why !== undefined) return `Pi cannot load ${path}, so it uses nothing in it (${why})`;
+	}
+	return undefined;
+}
+
+function whyPiSkips(path: string): string | undefined {
+	if (!existsSync(path)) return undefined;
+	try {
+		// Pi locks a settings file before it reads it, and the lock is a folder made next to the file.
+		accessSync(dirname(path), constants.W_OK);
+		const text = readRegularFile(path);
+		if (text === "") return undefined;
+		const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
+		return typeof parsed === "object" && parsed !== null ? undefined : "it does not hold a JSON object";
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+
+/** Reads a file without waiting on one that is not a regular file, such as a pipe nobody writes to. */
+function readRegularFile(path: string): string {
+	const descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		if (!fstatSync(descriptor).isFile()) throw new Error("it is not a regular file");
+		return readFileSync(descriptor, "utf8");
+	} finally {
+		closeSync(descriptor);
 	}
 }
 
