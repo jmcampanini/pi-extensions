@@ -74,7 +74,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	let files: { problem: string | undefined } | undefined;
 	const settingsFor = (ctx: { cwd: string; isProjectTrusted(): boolean }) => {
 		files ??= { problem: settingsFileProblem(settingsFiles(ctx)) };
-		return readSettings(pi, files.problem);
+		if (files.problem !== undefined)
+			throw new Error(`Nothing runs, because ${files.problem}. Fix the file, then run /reload.`);
+		return readSettings(pi);
 	};
 
 	pi.on("session_start", (_event, ctx) => {
@@ -198,9 +200,7 @@ function settingsFiles(ctx: { cwd: string; isProjectTrusted(): boolean }): strin
 	return ctx.isProjectTrusted() ? [global, join(ctx.cwd, CONFIG_DIR_NAME, "settings.json")] : [global];
 }
 
-function readSettings(pi: ExtensionAPI, fileProblem: string | undefined) {
-	if (fileProblem !== undefined)
-		throw new Error(`Nothing runs, because ${fileProblem}. Fix the file, then run /reload.`);
+function readSettings(pi: ExtensionAPI) {
 	try {
 		return readSandboxSettings(pi.getSettings() as Record<string, unknown>);
 	} catch (error) {
