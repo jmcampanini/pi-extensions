@@ -70,7 +70,12 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 	const statuses: (string | undefined)[] = [];
 	let tool: ToolDefinition | undefined;
 	let started: ((event: unknown, ctx: unknown) => void) | undefined;
-	let sandboxCommand: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+	let sandboxCommand:
+		| {
+				handler: (args: string, ctx: unknown) => Promise<void>;
+				getArgumentCompletions: (prefix: string) => { value: string }[] | null;
+		  }
+		| undefined;
 	sandboxExtension({
 		on: (event: string, handler: (event: unknown, ctx: unknown) => void) => {
 			if (event === "session_start") started = handler;
@@ -78,8 +83,8 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		registerTool: (definition: ToolDefinition) => {
 			tool = definition;
 		},
-		registerCommand: (name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
-			if (name === "sandbox") sandboxCommand = options.handler;
+		registerCommand: (name: string, options: NonNullable<typeof sandboxCommand>) => {
+			if (name === "sandbox") sandboxCommand = options;
 		},
 		getSettings: () => settings,
 		appendEntry: (type: string, data: unknown) => {
@@ -118,7 +123,8 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		statuses,
 		tool: () => tool!,
 		start: () => started?.({ type: "session_start" }, ctx),
-		command: (args: string) => sandboxCommand!(args, ctx),
+		command: (args: string) => sandboxCommand!.handler(args, ctx),
+		completions: (prefix: string) => sandboxCommand!.getArgumentCompletions(prefix)?.map((item) => item.value),
 		bash: async (
 			params: { command: string; timeout?: number; escalation?: unknown },
 			signal?: AbortSignal,
@@ -224,6 +230,15 @@ describe("the sandbox switch", () => {
 		]);
 		expect(test.switches).toEqual([]);
 		expect(test.statuses).toEqual([undefined]);
+	});
+
+	it("offers on and off while a word is being typed, and nothing once it is typed in full", () => {
+		const test = setup({}, {});
+
+		expect(test.completions("")).toEqual(["on", "off"]);
+		expect(test.completions("of")).toEqual(["off"]);
+		expect(test.completions("off")).toBeUndefined();
+		expect(test.completions("maybe")).toBeUndefined();
 	});
 
 	it("keeps what the user switched to when the same copy of the extension is started again", async () => {

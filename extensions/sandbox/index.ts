@@ -213,7 +213,8 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	pi.registerCommand("sandbox", {
 		description: "Switch the sandbox for bash commands on or off for this session",
 		getArgumentCompletions: (prefix) => {
-			const words = ["on", "off"].filter((word) => word.startsWith(prefix));
+			// A word typed in full is offered no more, or Enter would only accept the offer and a second would send it.
+			const words = ["on", "off"].filter((word) => word.startsWith(prefix) && word !== prefix);
 			return words.length > 0 ? words.map((word) => ({ value: word, label: word })) : null;
 		},
 		handler: async (args, ctx) => {
