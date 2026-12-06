@@ -1,0 +1,208 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { afterEach, describe, expect, it } from "vitest";
+import { sandboxProblem } from "./engine.ts";
+import sandboxExtension, { DECISION_ENTRY } from "./index.ts";
+import type { Decision } from "./review.ts";
+
+type Answers = { select?: string | undefined; input?: string | undefined };
+
+const dirs: string[] = [];
+afterEach(() => {
+	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function setup(sandbox?: unknown, human?: Answers) {
+	const cwd = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-")));
+	dirs.push(cwd);
+	const decisions: Decision[] = [];
+	const asked: string[] = [];
+	let tool: ToolDefinition | undefined;
+	sandboxExtension({
+		registerTool: (definition: ToolDefinition) => {
+			tool = definition;
+		},
+		getSettings: () => (sandbox === undefined ? {} : { sandbox }),
+		appendEntry: (type: string, data: Decision) => {
+			if (type === DECISION_ENTRY) decisions.push(data);
+		},
+	} as unknown as ExtensionAPI);
+
+	const ctx = {
+		cwd,
+		hasUI: human !== undefined,
+		ui: {
+			select: async (title: string) => {
+				asked.push(title);
+				return human?.select;
+			},
+			input: async () => human?.input,
+		},
+		sessionManager: { getSessionId: () => "session", getSessionFile: () => undefined },
+	};
+
+	return {
+		cwd,
+		decisions,
+		asked,
+		bash: async (params: { command: string; escalation?: unknown }) => {
+			const result = await tool!.execute("call-1", params as never, undefined, undefined, ctx as never);
+			return {
+				text: result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
+				isError: result.isError === true,
+			};
+		},
+	};
+}
+
+const RULES = (rules: unknown[]) => ({
+	stages: [
+		{ id: "my-rules", type: "rules", rules },
+		{ id: "sandbox-by-default", type: "sandbox-by-default" },
+		{ id: "human", type: "human" },
+	],
+});
+
+describe.skipIf(sandboxProblem() !== undefined)("sandboxed bash", () => {
+	it("runs a command nobody escalated in the sandbox, where it can write in the project", async () => {
+		const test = setup();
+
+		const result = await test.bash({ command: "echo hello > note.txt && cat note.txt" });
+
+		expect(result).toEqual({ text: "hello\n", isError: false });
+		expect(readFileSync(join(test.cwd, "note.txt"), "utf8")).toBe("hello\n");
+		expect(test.decisions).toEqual([
+			{
+				requestId: expect.any(String),
+				decision: "approve",
+				access: "sandbox",
+				decidedBy: "sandbox-by-default",
+				reason: "no escalation asked",
+				context: [],
+			},
+		]);
+	});
+
+	it("blocks a write outside the project and tells the model how to ask for it", async () => {
+		const outside = mkdtempSync(join(realpathSync(process.cwd()), ".sandbox-test-outside-"));
+		dirs.push(outside);
+		const test = setup();
+
+		const result = await test.bash({ command: `touch ${outside}/file` });
+
+		expect(result.isError).toBe(true);
+		expect(result.text).toContain("Read-only file system");
+		expect(result.text).toContain(
+			`This looks like a sandbox block on ${outside}/file. Re-send with an escalation if the command needs more access.`,
+		);
+		expect(existsSync(join(outside, "file"))).toBe(false);
+	});
+
+	it("keeps the project's Pi settings and git hooks read-only", async () => {
+		const test = setup();
+		mkdirSync(join(test.cwd, ".git/hooks"), { recursive: true });
+
+		const result = await test.bash({
+			command: "mkdir -p .pi && echo '{}' > .pi/settings.json; echo x > .git/hooks/pre-commit",
+		});
+
+		expect(result.isError).toBe(true);
+		expect(existsSync(join(test.cwd, ".pi"))).toBe(false);
+		expect(existsSync(join(test.cwd, ".git/hooks/pre-commit"))).toBe(false);
+	});
+
+	it("hides a folder settings deny, and opens it when the user approves the escalation", async () => {
+		const secrets = mkdtempSync(join(realpathSync(process.cwd()), ".sandbox-test-secrets-"));
+		dirs.push(secrets);
+		writeFileSync(join(secrets, "key"), "s3cret\n");
+		const settings = { denyRead: [secrets] };
+
+		const hidden = await setup(settings).bash({ command: `cat ${secrets}/key` });
+		expect(hidden.isError).toBe(true);
+		expect(hidden.text).not.toContain("s3cret");
+
+		const approved = setup(settings, { select: "Approve" });
+		const opened = await approved.bash({
+			command: `cat ${secrets}/key`,
+			escalation: { reason: "need the key", access: { read: [`${secrets}/key`] } },
+		});
+		expect(opened).toEqual({ text: "s3cret\n", isError: false });
+		expect(approved.asked).toEqual([
+			`Run this command with the sandbox plus read ${secrets}/key?\n\ncat ${secrets}/key\n\nReason: need the key`,
+		]);
+	});
+
+	it("runs a rule-approved line with the rule's access and never asks the user", async () => {
+		const outside = mkdtempSync(join(realpathSync(process.cwd()), ".sandbox-test-outside-"));
+		dirs.push(outside);
+		const test = setup(
+			RULES([
+				{ words: ["touch"], outcome: "approve", access: { write: [outside] } },
+				{ words: ["echo"], outcome: "helper" },
+			]),
+			{ select: "Deny" },
+		);
+
+		const result = await test.bash({ command: `touch ${outside}/file && echo done` });
+
+		expect(result).toEqual({ text: "done\n", isError: false });
+		expect(existsSync(join(outside, "file"))).toBe(true);
+		expect(test.asked).toEqual([]);
+		expect(test.decisions[0]).toMatchObject({ decidedBy: "my-rules", reason: "matches rule touch" });
+	});
+});
+
+describe("sandboxed bash review", () => {
+	it("runs nothing and returns the user's note when the user denies an escalation", async () => {
+		const test = setup(undefined, { select: "Deny", input: "Use the lockfile versions." });
+
+		await expect(
+			test.bash({
+				command: "echo ran > ran.txt",
+				escalation: { reason: "needs the registry", access: { network: true } },
+			}),
+		).rejects.toThrow("Denied by human. Use the lockfile versions.");
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+		expect(test.decisions[0]).toMatchObject({
+			decision: "deny",
+			decidedBy: "human",
+			reason: "Use the lockfile versions.",
+		});
+	});
+
+	it("denies an escalation when there is no screen to ask on", async () => {
+		const test = setup();
+
+		await expect(test.bash({ command: "echo hi", escalation: { reason: "why not", access: "full" } })).rejects.toThrow(
+			"Denied by pipeline. no stage decided",
+		);
+	});
+
+	it("denies a command a rule forbids, with the rule's reason, even when the model escalates", async () => {
+		const test = setup(
+			RULES([{ words: ["git", "push", "--force"], outcome: "deny", reason: "Use --force-with-lease." }]),
+			{
+				select: "Approve",
+			},
+		);
+
+		await expect(
+			test.bash({
+				command: "git add -A && git push --force",
+				escalation: { reason: "overwrite the branch", access: "full" },
+			}),
+		).rejects.toThrow("Denied by my-rules. Use --force-with-lease.");
+		expect(test.asked).toEqual([]);
+	});
+
+	it("runs nothing when the sandbox settings are wrong, and says which one", async () => {
+		const test = setup({ netwrok: true });
+
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
+			"Nothing runs, because the sandbox settings are wrong: sandbox.netwrok is not a setting",
+		);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+});

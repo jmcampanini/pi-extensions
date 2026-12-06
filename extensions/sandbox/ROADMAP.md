@@ -1,0 +1,5 @@
+# sandbox roadmap
+
+1. **An automatic reviewer that uses the Codex models.** A new stage type that reads the command, the escalation, and the context, and approves, denies, or leaves a risk opinion for the human stage. The stage contract already carries everything it needs, and `contextOnly` lets it advise without deciding.
+2. **Seatbelt's denial output on macOS.** Seatbelt writes every denial to the system log with the action and the path. Reading the entries for a command would let the block hint name exactly what was blocked.
+3. **A way to learn what was blocked on Linux.** Bubblewrap reports nothing, so the hint reads the program's own error text. Revisit this with a look at system call tracing and seccomp notifications.

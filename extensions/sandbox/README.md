@@ -1,0 +1,146 @@
+# sandbox
+
+Runs every command the model sends to `bash` inside an operating system sandbox, and reviews each request for more access before the command runs. Linux commands run under [Bubblewrap](https://github.com/containers/bubblewrap) and macOS commands under Seatbelt (`sandbox-exec`).
+
+The extension replaces Pi's `bash` tool. Pi's `read`, `write`, and `edit` tools run inside Pi and are left alone, and so are commands you type yourself with `!`.
+
+
+## How a command is handled
+
+Each `bash` call becomes a review request that passes through a pipeline of stages, in the order settings list them. A stage does one of three things:
+
+- approves the request and says with what access the command runs
+- denies it with a reason, which goes back to the model
+- passes it to the next stage, optionally leaving context that later stages can read
+
+The first stage to approve or deny ends the review. When no stage decides, the request is denied.
+
+With the default settings a command the model sends normally runs in the sandbox and nobody is asked. When the sandbox blocks it, the error goes back to the model, which can send the command again with an `escalation`. An escalation is reviewed by the remaining stages, ending with you.
+
+
+## The bash tool
+
+The tool keeps Pi's `command` and `timeout` parameters and adds one.
+
+| Parameter | Values | Meaning |
+|---|---|---|
+| `escalation.reason` | string | Why the command needs more than the default sandbox. Reviewers read it. |
+| `escalation.access` | `"full"` or an object | `"full"` runs the command with no sandbox. An object keeps the sandbox and adds `network` (boolean), `write` (paths), and `read` (paths). |
+
+```json
+{
+  "command": "npm install",
+  "escalation": { "reason": "needs the npm registry and the npm cache", "access": { "network": true, "write": ["~/.npm"] } }
+}
+```
+
+Paths may start with `~` and relative paths are resolved against the working directory. On Linux a `write` path the model asks for must already exist, and the call fails before review when it does not.
+
+
+## Settings
+
+Under a `sandbox` key in `~/.pi/agent/settings.json` or `.pi/settings.json`. A field you leave out keeps the default shown here.
+
+```json
+{
+  "sandbox": {
+    "network": false,
+    "write": [".", "/tmp"],
+    "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg"],
+    "stages": [
+      { "id": "sandbox-by-default", "type": "sandbox-by-default" },
+      { "id": "human", "type": "human" }
+    ]
+  }
+}
+```
+
+- `network` lets every sandboxed command reach the network.
+- `write` lists the paths a sandboxed command can write to. Everything else is read-only.
+- `denyRead` lists the paths a sandboxed command cannot read.
+- `stages` is the pipeline. Stage ids must be unique.
+
+Every stage entry also accepts `onError` (`"deny"` or `"pass"`, default `"deny"`), which says what a stage that throws counts as, and `contextOnly` (default `false`), which records the stage's approve or deny as context and lets the review continue.
+
+A setting that is present and wrong, including a misspelled key, stops every `bash` call with a message naming it. Nothing is dropped silently, because a dropped deny rule or a rule that falls back to `"full"` changes what runs without a sandbox.
+
+
+## Stages
+
+| Type | What it does |
+|---|---|
+| `rules` | Decides from the command's words, using the rules you write. |
+| `sandbox-by-default` | Approves a command that carries no escalation, to run in the default sandbox. Passes an escalation on. |
+| `human` | Asks you to approve or deny, showing the command, the access asked, the model's reason, and any context. Passes when Pi has no screen to ask on, as in print and JSON modes. |
+
+When you approve, the command runs with exactly the access that was asked. When you deny, a second prompt takes an optional note, and the note becomes the reason the model receives.
+
+
+### Rules
+
+A rule matches any command that starts with its `words`.
+
+```json
+{
+  "id": "my-rules",
+  "type": "rules",
+  "rules": [
+    { "words": ["gh", "pr", "view"], "outcome": "approve", "access": { "network": true } },
+    { "words": ["git", "push"], "outcome": "approve" },
+    { "words": ["git", "push", "--force"], "outcome": "deny", "reason": "Never force push. Use --force-with-lease." },
+    { "words": ["head"], "outcome": "helper" }
+  ]
+}
+```
+
+| Outcome | Meaning |
+|---|---|
+| `approve` | The command may run with the rule's `access`, which is `"sandbox"`, `"full"`, or an object with `network`, `write`, and `read`. Without `access` the rule grants `"full"`. |
+| `deny` | The line never runs. `reason` replaces the generated text the model receives. |
+| `helper` | The command is harmless next to an approved one. A line made only of helpers is not approved. |
+
+The stage reads the whole line with the [unbash](https://github.com/webpro-nl/unbash) parser and checks every command in it:
+
+- A line is denied when any command in it matches a deny rule. This includes commands inside loops, subshells, and substitutions.
+- A line is approved when it is plain, at least one command matches an approve rule, and every other command matches an approve or helper rule. It runs with everything the matching approve rules grant together.
+- Otherwise the stage passes.
+
+A plain line holds only commands made of literal words and quoted strings, joined by `&&`, `||`, `;`, `|`, or newlines. Redirects between file descriptors and to or from `/dev/null`, such as `2>&1`, keep a line plain. A variable, substitution, glob, brace expansion, leading `~`, heredoc, redirect to a file, `FOO=bar` prefix, subshell, loop, function, or background job makes a line not plain, and no approve rule matches it.
+
+An approving rule takes the whole line out of the default sandbox, helpers included, so grant the narrowest `access` that works.
+
+
+## The sandbox
+
+A sandboxed command can read the whole machine except the `denyRead` paths, and can write only to the `write` paths. Two additions are built in:
+
+- The repository's git folder is writable, including the shared one of a linked worktree that sits outside the project, so commits work.
+- The project's `.pi` folder and the git folder's `hooks` and `config` stay read-only, because each can make a later command run outside the sandbox. Only `"full"` access can write to them.
+
+Access granted by an approval adds to this for one command. A granted path that covers a `denyRead` entry lifts it, and a granted path inside one opens only that path.
+
+
+## What the model sees
+
+- A denial reads `Denied by <stage id>. <reason>`.
+- When a sandboxed command fails and its output looks like a block, one line is appended, such as `This looks like a sandbox block on /home/me/.npm/_cacache. Re-send with an escalation if the command needs more access.`
+- Context stays between the stages. The model never sees it.
+
+Each decision is also saved in the session file as a `sandbox-decision` entry, with the stage that decided, its reason, the access granted, and the context.
+
+
+## Limits
+
+- Deny rules are best effort. A command hidden behind `bash -c`, `env`, `xargs`, or a script file is not matched. The sandbox is what holds then.
+- The block hint is a guess from the program's own error text. Neither sandbox reports a denial to the extension, so the hint can miss a block and can blame the sandbox for an ordinary permission error. It is added only when the command exits with an error, so a blocked command whose output is piped into `head` or `tail` gets none.
+- When the sandbox cannot start, every `bash` call fails with the cause. Bubblewrap needs unprivileged user namespaces, which some distributions turn off.
+- On Linux a `denyRead` folder appears as an empty folder that cannot be listed, and a `denyRead` file reads as empty. A `write` path that does not exist is skipped.
+- A helper in an approved line gets that line's access.
+- The extension does not read T3 Code's runtime mode. It sandboxes and reviews the same way in every mode.
+
+Planned work is in [ROADMAP.md](ROADMAP.md).
+
+
+## Development
+
+`index.ts` registers the tool. `review.ts` is the pipeline, `stages.ts` builds the stages, and `rules.ts` with `shell.ts` holds rule matching. `policy.ts` turns settings and an access value into absolute paths, which `bubblewrap.ts` and `seatbelt.ts` turn into a sandbox, and `engine.ts` picks between them. The tests in `index.test.ts` that run commands need a working sandbox and are skipped where there is none.

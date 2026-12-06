@@ -1,0 +1,146 @@
+import { isStringArray, parseAccess } from "./access.ts";
+import type { Rule } from "./rules.ts";
+
+export type StageSettings = { id: string; onError: "deny" | "pass"; contextOnly: boolean } & (
+	| { type: "rules"; rules: Rule[] }
+	| { type: "sandbox-by-default" }
+	| { type: "human" }
+);
+
+export interface SandboxSettings {
+	/** Whether a sandboxed command reaches the network without asking. */
+	network: boolean;
+	/** Paths a sandboxed command can write to. */
+	write: string[];
+	/** Paths a sandboxed command cannot read. */
+	denyRead: string[];
+	/** The review pipeline, in order. */
+	stages: StageSettings[];
+}
+
+export const DEFAULT_SANDBOX_SETTINGS: SandboxSettings = {
+	network: false,
+	write: [".", "/tmp"],
+	denyRead: ["~/.ssh", "~/.aws", "~/.gnupg"],
+	stages: [
+		{ id: "sandbox-by-default", type: "sandbox-by-default", onError: "deny", contextOnly: false },
+		{ id: "human", type: "human", onError: "deny", contextOnly: false },
+	],
+};
+
+/**
+ * Reads the `sandbox` key of Pi's merged settings. A missing field keeps its default. A field that is present
+ * and wrong throws, because a rule that is silently dropped or widened changes what runs without a sandbox.
+ */
+export function readSandboxSettings(settings: Record<string, unknown>): SandboxSettings {
+	if (settings.sandbox === undefined) return DEFAULT_SANDBOX_SETTINGS;
+
+	const section = object(settings.sandbox, "sandbox", ["network", "write", "denyRead", "stages"]);
+	const stages =
+		section.stages === undefined
+			? DEFAULT_SANDBOX_SETTINGS.stages
+			: array(section.stages, "sandbox.stages").map(readStage);
+
+	const duplicate = stages.find((stage, index) => stages.findIndex((other) => other.id === stage.id) !== index);
+	if (duplicate) throw new Error(`sandbox.stages has two stages with the id "${duplicate.id}"`);
+
+	return {
+		network: optional(section.network, "sandbox.network", boolean) ?? DEFAULT_SANDBOX_SETTINGS.network,
+		write: optional(section.write, "sandbox.write", strings) ?? DEFAULT_SANDBOX_SETTINGS.write,
+		denyRead: optional(section.denyRead, "sandbox.denyRead", strings) ?? DEFAULT_SANDBOX_SETTINGS.denyRead,
+		stages,
+	};
+}
+
+function readStage(raw: unknown, index: number): StageSettings {
+	const at = `sandbox.stages[${index}]`;
+	const stage = object(raw, at, ["id", "type", "onError", "contextOnly", "rules"]);
+
+	const id = stage.id;
+	if (typeof id !== "string" || id.length === 0) throw new Error(`${at}.id must be a non-empty string`);
+	const onError = stage.onError ?? "deny";
+	if (onError !== "deny" && onError !== "pass") throw new Error(`${at}.onError must be "deny" or "pass"`);
+	const common: Pick<StageSettings, "id" | "onError" | "contextOnly"> = {
+		id,
+		onError,
+		contextOnly: optional(stage.contextOnly, `${at}.contextOnly`, boolean) ?? false,
+	};
+
+	if (stage.type !== "rules" && stage.rules !== undefined)
+		throw new Error(`${at}.rules belongs only on a "rules" stage`);
+	switch (stage.type) {
+		case "rules":
+			return {
+				...common,
+				type: "rules",
+				rules: array(stage.rules ?? [], `${at}.rules`).map((rule, n) => readRule(rule, `${at}.rules[${n}]`)),
+			};
+		case "sandbox-by-default":
+		case "human":
+			return { ...common, type: stage.type };
+		default:
+			throw new Error(`${at}.type must be "rules", "sandbox-by-default", or "human"`);
+	}
+}
+
+function readRule(raw: unknown, at: string): Rule {
+	const rule = object(raw, at, ["words", "outcome", "access", "reason"]);
+
+	const words = rule.words;
+	if (!isStringArray(words) || words.length === 0) throw new Error(`${at}.words must be a non-empty array of strings`);
+	if (rule.outcome !== "approve" && rule.access !== undefined)
+		throw new Error(`${at}.access belongs only on an "approve" rule`);
+	if (rule.outcome !== "deny" && rule.reason !== undefined)
+		throw new Error(`${at}.reason belongs only on a "deny" rule`);
+
+	switch (rule.outcome) {
+		case "approve": {
+			const access = rule.access === undefined ? "full" : parseAccess(rule.access);
+			if (access === undefined) {
+				throw new Error(`${at}.access must be "sandbox", "full", or an object with network, write, and read`);
+			}
+			return { words, outcome: "approve", access };
+		}
+		case "deny": {
+			const reason = optional(rule.reason, `${at}.reason`, string);
+			return reason === undefined ? { words, outcome: "deny" } : { words, outcome: "deny", reason };
+		}
+		case "helper":
+			return { words, outcome: "helper" };
+		default:
+			throw new Error(`${at}.outcome must be "approve", "deny", or "helper"`);
+	}
+}
+
+function object(raw: unknown, at: string, known: readonly string[]): Record<string, unknown> {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${at} must be an object`);
+
+	const unknown = Object.keys(raw).find((key) => !known.includes(key));
+	if (unknown !== undefined)
+		throw new Error(`${at}.${unknown} is not a setting; the settings here are ${known.join(", ")}`);
+	return raw as Record<string, unknown>;
+}
+
+function array(raw: unknown, at: string): unknown[] {
+	if (!Array.isArray(raw)) throw new Error(`${at} must be an array`);
+	return raw as unknown[];
+}
+
+function optional<T>(raw: unknown, at: string, read: (raw: unknown, at: string) => T): T | undefined {
+	return raw === undefined ? undefined : read(raw, at);
+}
+
+function boolean(raw: unknown, at: string): boolean {
+	if (typeof raw !== "boolean") throw new Error(`${at} must be true or false`);
+	return raw;
+}
+
+function string(raw: unknown, at: string): string {
+	if (typeof raw !== "string") throw new Error(`${at} must be a string`);
+	return raw;
+}
+
+function strings(raw: unknown, at: string): string[] {
+	if (!isStringArray(raw)) throw new Error(`${at} must be an array of strings`);
+	return raw;
+}
