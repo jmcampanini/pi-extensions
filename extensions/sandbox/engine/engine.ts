@@ -2,10 +2,10 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { type PathKind, planBubblewrap } from "./bubblewrap.ts";
+import { type PathKind, planBubblewrap } from "./linux/bubblewrap.ts";
 import { isInside, type SandboxPolicy } from "./policy.ts";
-import { unixSocketFilter } from "./seccomp.ts";
-import { seatbeltProfile } from "./seatbelt.ts";
+import { unixSocketFilter } from "./linux/seccomp.ts";
+import { seatbeltProfile } from "./macos/seatbelt.ts";
 
 const SEATBELT = "/usr/bin/sandbox-exec";
 

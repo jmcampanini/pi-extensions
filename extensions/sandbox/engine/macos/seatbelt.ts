@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import type { SandboxPolicy } from "./policy.ts";
+import type { SandboxPolicy } from "../policy.ts";
 
 /**
  * Mach services through which a command could ask macOS to start a program outside the sandbox: LaunchServices,

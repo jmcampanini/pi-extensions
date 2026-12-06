@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { isInside, type ProtectedPath, type SandboxPolicy } from "./policy.ts";
+import { isInside, type ProtectedPath, type SandboxPolicy } from "../policy.ts";
 
 export type PathKind = "folder" | "file" | "missing";
 

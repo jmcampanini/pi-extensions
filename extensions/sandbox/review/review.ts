@@ -1,4 +1,4 @@
-import type { Access, SpecificAccess } from "./access.ts";
+import type { Access, SpecificAccess } from "../access.ts";
 
 /** What the model asked for beyond the default sandbox, and why. */
 export interface Escalation {

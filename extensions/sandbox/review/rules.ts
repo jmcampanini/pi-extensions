@@ -1,4 +1,4 @@
-import { type Access, combineAccess } from "./access.ts";
+import { type Access, combineAccess } from "../access.ts";
 import type { StageOutcome } from "./review.ts";
 import { readCommandLine } from "./shell.ts";
 

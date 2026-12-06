@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReviewRequest } from "./review.ts";
-import { DEFAULT_SANDBOX_SETTINGS } from "./settings.ts";
+import { DEFAULT_SANDBOX_SETTINGS } from "../settings.ts";
 import { buildStages, type Prompter } from "./stages.ts";
 
 const PLAIN: ReviewRequest = {

@@ -12,9 +12,9 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { findEngine } from "./engine.ts";
+import { findEngine } from "./engine/engine.ts";
 import sandboxExtension, { DECISION_ENTRY } from "./index.ts";
-import type { Decision } from "./review.ts";
+import type { Decision } from "./review/review.ts";
 
 type Answers = { select?: string | undefined; input?: string | undefined };
 

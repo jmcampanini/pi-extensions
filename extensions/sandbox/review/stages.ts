@@ -1,7 +1,7 @@
-import { describeAccess } from "./access.ts";
+import { describeAccess } from "../access.ts";
 import type { ReviewContext, ReviewRequest, Stage, StageOutcome } from "./review.ts";
 import { reviewWithRules } from "./rules.ts";
-import type { StageSettings } from "./settings.ts";
+import type { StageSettings } from "../settings.ts";
 
 /** The two dialogs the human stage needs. Each resolves to undefined when the user dismisses it. */
 export interface Prompter {

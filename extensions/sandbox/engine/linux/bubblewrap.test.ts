@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type PathKind, planBubblewrap } from "./bubblewrap.ts";
-import type { SandboxPolicy } from "./policy.ts";
+import type { SandboxPolicy } from "../policy.ts";
 
 const BASE = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent"];
 const POLICY: SandboxPolicy = { network: false, write: [], denyRead: [], reopen: [], readOnly: [] };

@@ -9,13 +9,13 @@ import {
 	getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
-import { type Engine, findEngine } from "./engine.ts";
+import { type Engine, findEngine } from "./engine/engine.ts";
 import { sandboxBlockHint } from "./hint.ts";
-import { absolutePath, isInside, type ProtectedPath, resolvePolicy } from "./policy.ts";
-import { type Escalation, PIPELINE, review } from "./review.ts";
-import { run } from "./run.ts";
+import { absolutePath, isInside, type ProtectedPath, resolvePolicy } from "./engine/policy.ts";
+import { type Escalation, PIPELINE, review } from "./review/review.ts";
+import { run } from "./engine/run.ts";
 import { readSandboxSettings, settingsFileProblem } from "./settings.ts";
-import { buildStages, type Prompter } from "./stages.ts";
+import { buildStages, type Prompter } from "./review/stages.ts";
 
 /** Custom session entry that records each decision with the context the stages left. */
 export const DECISION_ENTRY = "sandbox-decision";

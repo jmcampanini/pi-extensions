@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { isRecord, isStringArray, parseAccess } from "./access.ts";
-import type { Rule } from "./rules.ts";
+import type { Rule } from "./review/rules.ts";
 
 export type StageSettings = { id: string; onError: "deny" | "pass"; contextOnly: boolean } & (
 	| { type: "rules"; rules: Rule[] }

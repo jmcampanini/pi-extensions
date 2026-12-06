@@ -1,8 +1,8 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import type { SpecificAccess } from "./access.ts";
-import type { SandboxSettings } from "./settings.ts";
+import type { SpecificAccess } from "../access.ts";
+import type { SandboxSettings } from "../settings.ts";
 
 /** A path that stays read-only inside a writable one. */
 export interface ProtectedPath {
