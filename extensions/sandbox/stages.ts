@@ -40,15 +40,14 @@ function reviewerFor(stage: StageSettings, prompter: Prompter | undefined): Stag
 async function askHuman(prompter: Prompter, request: ReviewRequest, context: ReviewContext): Promise<StageOutcome> {
 	const access = request.escalation?.access ?? "sandbox";
 	const shown = context.slice(0, 5);
+	const hiddenNotes = context.length - shown.length;
 	const question = [
 		`Run this command with ${describeAccess(access)}?`,
 		"",
 		clip(request.command, 10, 600),
 		...(request.escalation === null ? [] : ["", `Reason: ${clip(request.escalation.reason, 3, 300)}`]),
 		...shown.map((entry) => `${entry.stage}: ${clip(JSON.stringify(entry.data), 1, 200)}`),
-		...(context.length > shown.length
-			? [`… ${context.length - shown.length} more notes from earlier stages not shown here`]
-			: []),
+		...(hiddenNotes > 0 ? [`… ${hiddenNotes} more notes from earlier stages not shown here`] : []),
 	].join("\n");
 
 	const choice = await prompter.select(question, [APPROVE, DENY]);
