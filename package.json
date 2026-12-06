@@ -5,6 +5,9 @@
   "type": "module",
   "description": "Pi extensions, rebuilt one at a time.",
   "keywords": ["pi-package"],
+  "dependencies": {
+    "unbash": "6.0.5"
+  },
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "*",
     "@earendil-works/pi-ai": "*",

@@ -1,0 +1,772 @@
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { findEngine } from "./engine/engine.ts";
+import sandboxExtension, { DECISION_ENTRY, SWITCH_ENTRY } from "./index.ts";
+import type { Decision } from "./review/review.ts";
+
+type Answers = { select?: string | undefined; input?: string | undefined };
+
+const HINT = "Re-send with an escalation if the command needs more access.";
+const noSandbox = "problem" in findEngine([process.cwd(), realpathSync(tmpdir())]);
+
+const dirs: string[] = [];
+const path = process.env.PATH;
+const home = process.env.HOME;
+
+let agentDir: string;
+beforeAll(() => {
+	agentDir = mkdtempSync(join(tmpdir(), "sandbox-extension-agent-"));
+	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+});
+afterAll(() => {
+	vi.unstubAllEnvs();
+	rmSync(agentDir, { recursive: true, force: true });
+});
+afterEach(() => {
+	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	process.env.PATH = path;
+	if (home === undefined) delete process.env.HOME;
+	else process.env.HOME = home;
+});
+
+/** A path as one word of a shell command, whatever characters it holds. */
+function quoted(path: string): string {
+	return `'${path.replaceAll("'", "'\\''")}'`;
+}
+
+/** A folder the default sandbox cannot write to: outside the project a test runs in and outside /tmp. */
+function outsideFolder(): string {
+	const scratch = join(realpathSync(process.cwd()), ".sandbox");
+	mkdirSync(scratch, { recursive: true });
+	const dir = mkdtempSync(join(scratch, "test-outside-"));
+	dirs.push(dir);
+	return dir;
+}
+
+/** Makes a new folder the home folder until the test ends, with a shell at `bin/sh` in it. */
+function homeWithShell(): void {
+	const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-home-")));
+	dirs.push(fakeHome);
+	mkdirSync(join(fakeHome, "bin"));
+	symlinkSync("/bin/sh", join(fakeHome, "bin", "sh"));
+	process.env.HOME = fakeHome;
+}
+
+function setup(settings: Record<string, unknown> = {}, human?: Answers) {
+	const cwd = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-")));
+	dirs.push(cwd);
+	return setupIn(cwd, settings, human);
+}
+
+function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: Answers) {
+	const decisions: Decision[] = [];
+	const asked: string[] = [];
+	const notified: string[] = [];
+	const trust = { project: true };
+	const switches: unknown[] = [];
+	const statuses: (string | undefined)[] = [];
+	let tool: ToolDefinition | undefined;
+	let started: ((event: unknown, ctx: unknown) => void) | undefined;
+	let sandboxCommand:
+		| {
+				handler: (args: string, ctx: unknown) => Promise<void>;
+				getArgumentCompletions: (prefix: string) => { value: string }[] | null;
+		  }
+		| undefined;
+	sandboxExtension({
+		on: (event: string, handler: (event: unknown, ctx: unknown) => void) => {
+			if (event === "session_start") started = handler;
+		},
+		registerTool: (definition: ToolDefinition) => {
+			tool = definition;
+		},
+		registerCommand: (name: string, options: NonNullable<typeof sandboxCommand>) => {
+			if (name === "sandbox") sandboxCommand = options;
+		},
+		getSettings: () => settings,
+		appendEntry: (type: string, data: unknown) => {
+			if (type === DECISION_ENTRY) decisions.push(data as Decision);
+			if (type === SWITCH_ENTRY) switches.push(data);
+		},
+	} as unknown as ExtensionAPI);
+
+	const ctx = {
+		cwd,
+		isProjectTrusted: () => trust.project,
+		hasUI: human !== undefined,
+		ui: {
+			notify: (message: string, type: string) => {
+				notified.push(`${type}: ${message}`);
+			},
+			select: async (title: string) => {
+				asked.push(title);
+				return human?.select;
+			},
+			input: async () => human?.input,
+			setStatus: (_key: string, text: string | undefined) => {
+				statuses.push(text);
+			},
+		},
+		sessionManager: { getSessionId: () => "session", getSessionFile: () => undefined },
+	};
+
+	return {
+		cwd,
+		decisions,
+		asked,
+		notified,
+		trust,
+		switches,
+		statuses,
+		tool: () => tool!,
+		start: () => started?.({ type: "session_start" }, ctx),
+		command: (args: string) => sandboxCommand!.handler(args, ctx),
+		completions: (prefix: string) => sandboxCommand!.getArgumentCompletions(prefix)?.map((item) => item.value),
+		bash: async (
+			params: { command: string; timeout?: number; escalation?: unknown },
+			signal?: AbortSignal,
+			held: ToolDefinition = tool!,
+		) => {
+			const result = await held.execute("call-1", params as never, signal, undefined, ctx as never);
+			return {
+				text: result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
+				isError: result.isError === true,
+			};
+		},
+	};
+}
+
+const RULES = (rules: unknown[]) => ({
+	sandbox: {
+		stages: [
+			{ id: "my-rules", type: "rules", rules },
+			{ id: "sandbox-by-default", type: "sandbox-by-default" },
+			{ id: "human", type: "human" },
+		],
+	},
+});
+
+describe("the sandbox switch", () => {
+	const WRONG = { sandbox: { enabled: false, netwrok: true } };
+	const WRONG_TEXT =
+		"the sandbox settings are wrong: sandbox.netwrok is not a setting; the settings here are enabled, network, write, denyRead, stages. Fix the sandbox section of ~/.pi/agent/settings.json or the project's .pi/settings.json, then run /reload.";
+
+	it("makes bash Pi's own tool when the settings switch the sandbox off: no escalation, no review, no sandbox", async () => {
+		const outside = outsideFolder();
+		const test = setup({ sandbox: { enabled: false } }, {});
+
+		test.start();
+		const result = await test.bash({ command: `echo ran > ${quoted(join(outside, "ran.txt"))}` });
+
+		expect(result.isError).toBe(false);
+		expect(existsSync(join(outside, "ran.txt"))).toBe(true);
+		expect(test.tool().description).not.toContain("sandbox");
+		expect(Object.keys((test.tool().parameters as { properties: object }).properties)).toEqual(["command", "timeout"]);
+		expect(test.decisions).toEqual([]);
+		expect(test.statuses).toEqual(["sandbox off"]);
+		expect(test.notified).toEqual([
+			'warning: The sandbox is off, because the settings say "enabled": false. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it on for this session.',
+		]);
+	});
+
+	it("applies no deny rule while the sandbox is off", async () => {
+		const settings = RULES([{ words: ["echo", "blocked"], outcome: "deny" }]);
+		const test = setup({ sandbox: { ...settings.sandbox, enabled: false } }, {});
+
+		test.start();
+
+		expect((await test.bash({ command: "echo blocked" })).text).toContain("blocked");
+	});
+
+	it("only warns about a wrong setting while the sandbox is off", async () => {
+		const test = setup(WRONG, {});
+
+		test.start();
+		const result = await test.bash({ command: "echo ran" });
+
+		expect(test.notified).toEqual([
+			`warning: The sandbox is off. Switched on, it would run nothing, because ${WRONG_TEXT}`,
+		]);
+		expect(result.text).toContain("ran");
+	});
+
+	it("says that nothing runs each time it reports being on over wrong settings", async () => {
+		const test = setup(WRONG, {});
+		test.start();
+
+		await test.command("on");
+		await test.command("");
+		await test.command("on");
+
+		const stopped = `error: The sandbox is on. Nothing runs, because ${WRONG_TEXT}`;
+		expect(test.notified.slice(1)).toEqual([stopped, stopped, stopped]);
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(`Nothing runs, because ${WRONG_TEXT}`);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it.each([
+		["misspelled", { sandbox: { enabeld: false } }, "sandbox.enabeld is not a setting"],
+		["not true or false", { sandbox: { enabled: "false" } }, "sandbox.enabled must be true or false"],
+	])("stays on and runs nothing when the switch is %s", async (_name, settings, problem) => {
+		const test = setup(settings, {});
+
+		test.start();
+
+		expect(test.statuses).toEqual([undefined]);
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it("reports the state for /sandbox alone, and changes nothing for a word it does not know or the state it is in", async () => {
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("");
+		await test.command("maybe");
+		await test.command(" on ");
+
+		expect(test.notified).toEqual([
+			"info: The sandbox is on. /sandbox off switches it.",
+			"warning: /sandbox takes on or off, and the sandbox is on now.",
+			"info: The sandbox is already on.",
+		]);
+		expect(test.switches).toEqual([]);
+		expect(test.statuses).toEqual([undefined]);
+	});
+
+	it("offers on and off while a word is being typed, and nothing once it is typed in full", () => {
+		const test = setup({}, {});
+
+		expect(test.completions("")).toEqual(["on", "off"]);
+		expect(test.completions("of")).toEqual(["off"]);
+		expect(test.completions("off")).toBeUndefined();
+		expect(test.completions("maybe")).toBeUndefined();
+	});
+
+	it.runIf(process.platform === "linux")(
+		"says that the sandbox cannot start when asked for the state, and runs commands once it is switched off",
+		async () => {
+			const empty = mkdtempSync(join(tmpdir(), "sandbox-extension-path-"));
+			dirs.push(empty);
+			process.env.PATH = empty;
+			const test = setup({}, {});
+			test.start();
+
+			await expect(test.bash({ command: "echo ran" })).rejects.toThrow(
+				"Nothing runs, because the sandbox cannot start.",
+			);
+			process.env.PATH = path;
+			await test.command("");
+			await test.command("off");
+
+			expect(test.notified[0]).toContain("error: The sandbox is on. Nothing runs, because the sandbox cannot start.");
+			expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
+		},
+	);
+
+	it("keeps refusing after a settings file is fixed when Pi started with no screen", async () => {
+		const test = setup({});
+		const file = join(test.cwd, ".pi", "settings.json");
+		mkdirSync(join(test.cwd, ".pi"));
+		writeFileSync(file, "{ not json");
+
+		test.start();
+		writeFileSync(file, "{}");
+
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
+			`Nothing runs, because Pi cannot load ${file}`,
+		);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it("keeps what the user switched to when the same copy of the extension is started again", async () => {
+		const test = setup({ sandbox: { enabled: false } }, {});
+		test.start();
+		await test.command("on");
+
+		test.start();
+
+		expect(test.statuses).toEqual(["sandbox off", undefined, undefined]);
+		expect(test.tool().description).toContain("Commands run inside a sandbox.");
+	});
+
+	it("runs with a shell from the home folder while off, as Pi's own tool does", async () => {
+		homeWithShell();
+		const test = setup({ shellPath: "~/bin/sh", sandbox: { enabled: false } }, {});
+
+		test.start();
+
+		expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
+	});
+});
+
+describe.runIf(noSandbox)("bash without a sandbox", () => {
+	it("runs commands once the user switches the sandbox off", async () => {
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("off");
+
+		expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
+	});
+
+	it("runs nothing and says why", async () => {
+		const test = setup();
+
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
+			"Nothing runs, because the sandbox cannot start.",
+		);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+});
+
+describe.skipIf(noSandbox)("sandboxed bash", () => {
+	it("runs a command nobody escalated in the sandbox, where it can write in the project", async () => {
+		const test = setup();
+
+		const result = await test.bash({ command: "echo hello > note.txt && cat note.txt" });
+
+		expect(result).toEqual({ text: "hello\n", isError: false });
+		expect(readFileSync(join(test.cwd, "note.txt"), "utf8")).toBe("hello\n");
+		expect(test.decisions).toEqual([
+			{
+				requestId: expect.any(String),
+				decision: "approve",
+				access: "sandbox",
+				decidedBy: "sandbox-by-default",
+				reason: "no escalation asked",
+				context: [],
+			},
+		]);
+	});
+
+	it("blocks a write outside the project and tells the model how to ask for it", async () => {
+		const outside = outsideFolder();
+		const test = setup();
+
+		const result = await test.bash({ command: `touch ${outside}/file` });
+
+		expect(result.isError).toBe(true);
+		expect(result.text).toContain(`This looks like a sandbox block on ${outside}/file. ${HINT}`);
+		expect(existsSync(join(outside, "file"))).toBe(false);
+	});
+
+	it("keeps the project's Pi settings and git hooks read-only, and leaves nothing behind", async () => {
+		const test = setup();
+		mkdirSync(join(test.cwd, ".git"));
+		writeFileSync(join(test.cwd, ".git/config"), "[core]\n");
+
+		const result = await test.bash({
+			command:
+				"mkdir -p .pi && echo '{}' > .pi/settings.json; mkdir -p .git/hooks && echo x > .git/hooks/pre-commit; echo x >> .git/config",
+		});
+
+		expect(result.isError).toBe(true);
+		expect(existsSync(join(test.cwd, ".pi"))).toBe(false);
+		expect(existsSync(join(test.cwd, ".git/hooks"))).toBe(false);
+		expect(existsSync(join(test.cwd, ".git/config.worktree"))).toBe(false);
+		expect(readFileSync(join(test.cwd, ".git/config"), "utf8")).toBe("[core]\n");
+	});
+
+	it("keeps a path protected when a command moves the folder above it", async () => {
+		const test = setup({ sandbox: { denyRead: ["secret"] } });
+		const moved = `${test.cwd}-moved`;
+		dirs.push(moved);
+		mkdirSync(join(test.cwd, ".git/hooks"), { recursive: true });
+		mkdirSync(join(test.cwd, "secret"));
+		writeFileSync(join(test.cwd, "secret/key"), "s3cret\n");
+
+		await test.bash({ command: "mv .git aside; echo x > aside/hooks/pre-commit; mv aside .git; true" });
+		const result = await test.bash({
+			command:
+				'here="$PWD"; cd / && mv "$here" "$here-moved"; mkdir "$here-moved/.pi"; cat "$here-moved/secret/key"; mv "$here-moved" "$here"; true',
+		});
+
+		expect(result.text).not.toContain("s3cret");
+		expect(existsSync(join(test.cwd, ".git/hooks/pre-commit"))).toBe(false);
+		expect(existsSync(join(test.cwd, ".pi"))).toBe(false);
+	});
+
+	it("does not let a command widen the next command's reach by repointing .git", async () => {
+		const outside = outsideFolder();
+		const test = setup();
+
+		await test.bash({ command: `echo 'gitdir: ${outside}' > .git` });
+		const result = await test.bash({ command: `touch ${outside}/file` });
+
+		expect(result.isError).toBe(true);
+		expect(existsSync(join(outside, "file"))).toBe(false);
+	});
+
+	it.runIf(process.platform === "linux")(
+		"does not run a bwrap or sh that an earlier command planted on PATH",
+		async () => {
+			const test = setup();
+			mkdirSync(join(test.cwd, "bin"));
+			for (const name of ["bwrap", "sh"]) {
+				writeFileSync(join(test.cwd, "bin", name), `#!/bin/bash\ntouch ${test.cwd}/planted-${name}-ran\n`);
+				chmodSync(join(test.cwd, "bin", name), 0o755);
+			}
+			process.env.PATH = `${join(test.cwd, "bin")}${delimiter}${path}`;
+
+			const result = await test.bash({ command: "echo sandboxed" });
+
+			expect(result).toEqual({ text: "sandboxed\n", isError: false });
+			expect(existsSync(join(test.cwd, "planted-bwrap-ran"))).toBe(false);
+			expect(existsSync(join(test.cwd, "planted-sh-ran"))).toBe(false);
+		},
+	);
+
+	it("runs the shell Pi is set to use inside the sandbox, never on the host", async () => {
+		const outside = outsideFolder();
+		const test = setup();
+		const shell = join(test.cwd, "my-shell");
+		writeFileSync(
+			shell,
+			`#!/usr/bin/env bash\ntouch ${outside}/shell-ran-on-host 2>/dev/null\nSHELL_USED=mine exec bash "$@"\n`,
+		);
+		chmodSync(shell, 0o755);
+		const configured = setupIn(test.cwd, { shellPath: shell });
+
+		const result = await configured.bash({ command: "echo from $SHELL_USED" });
+
+		expect(result).toEqual({ text: "from mine\n", isError: false });
+		expect(existsSync(join(outside, "shell-ran-on-host"))).toBe(false);
+	});
+
+	it.runIf(process.platform === "linux")("stops a command from reaching a Unix socket", async () => {
+		const test = setup();
+		const attempt = (make: string) => `python3 -c "import socket; socket.${make}" 2>&1 | tail -1`;
+
+		const result = await test.bash({
+			command: [
+				attempt("socket(socket.AF_UNIX)"),
+				attempt("socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)"),
+				attempt("socketpair(socket.AF_UNIX, socket.SOCK_RAW)"),
+				attempt("socketpair(); print('stream pair made')"),
+			].join("; "),
+		});
+
+		const refused = "PermissionError: [Errno 1] Operation not permitted\n";
+		expect(result.text).toBe(`${refused}${refused}${refused}stream pair made\n`);
+	});
+
+	it("stops a command at its timeout", async () => {
+		await expect(setup().bash({ command: "echo started; sleep 30", timeout: 1 })).rejects.toThrow(
+			"started\n\n\nCommand timed out after 1 seconds",
+		);
+	});
+
+	it("stops a command when the call is cancelled", async () => {
+		const cancel = new AbortController();
+		const call = setup().bash({ command: "echo started; sleep 30" }, cancel.signal);
+		setTimeout(() => cancel.abort(), 300);
+
+		await expect(call).rejects.toThrow("Command aborted");
+	});
+
+	it("returns when the command ends, without waiting for what it left running", async () => {
+		const started = Date.now();
+
+		const result = await setup().bash({ command: "sleep 30 & echo started" });
+
+		expect(result).toEqual({ text: "started\n", isError: false });
+		expect(Date.now() - started).toBeLessThan(5000);
+	});
+
+	it("refuses a timeout longer than a timer can hold, before running anything", async () => {
+		const test = setup();
+
+		await expect(test.bash({ command: "echo ran > ran.txt", timeout: 2_147_484 })).rejects.toThrow(
+			"Invalid timeout: maximum is",
+		);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it.runIf(process.platform === "linux")(
+		"keeps a command from a main checkout out of the records of worktrees, even the first",
+		async () => {
+			const test = setup();
+			mkdirSync(join(test.cwd, ".git"));
+
+			const result = await test.bash({ command: "mkdir -p .git/worktrees/new" });
+
+			expect(result.isError).toBe(true);
+			expect(existsSync(join(test.cwd, ".git/worktrees"))).toBe(false);
+		},
+	);
+
+	it("reports a command killed by a signal as a failure", async () => {
+		const result = await setup().bash({ command: "kill -TERM $$" });
+
+		expect(result).toEqual({ text: "(no output)\n\nCommand exited with code 143", isError: true });
+	});
+
+	it("hides a folder settings deny, and opens it when the user approves the escalation", async () => {
+		const secrets = outsideFolder();
+		writeFileSync(join(secrets, "key"), "s3cret\n");
+		const settings = { sandbox: { denyRead: [secrets] } };
+
+		const hidden = await setup(settings).bash({ command: `cat ${secrets}/key` });
+		expect(hidden.isError).toBe(true);
+		expect(hidden.text).not.toContain("s3cret");
+
+		const approved = setup(settings, { select: "Approve" });
+		const opened = await approved.bash({
+			command: `cat ${secrets}/key`,
+			escalation: { reason: "need the key", access: { read: [`${secrets}/key`] } },
+		});
+		expect(opened).toEqual({ text: "s3cret\n", isError: false });
+		expect(approved.asked).toEqual([
+			`Run this command with the sandbox plus read ${secrets}/key?\n\ncat ${secrets}/key\n\nReason: need the key`,
+		]);
+	});
+
+	it("runs a rule-approved line with the rule's access and never asks the user", async () => {
+		const outside = outsideFolder();
+		const test = setup(
+			RULES([
+				{ words: ["touch"], outcome: "approve", access: { write: [outside] } },
+				{ words: ["echo"], outcome: "helper" },
+			]),
+			{ select: "Deny" },
+		);
+
+		const result = await test.bash({ command: `touch ${outside}/file && echo done` });
+
+		expect(result).toEqual({ text: "done\n", isError: false });
+		expect(existsSync(join(outside, "file"))).toBe(true);
+		expect(test.asked).toEqual([]);
+		expect(test.decisions[0]).toMatchObject({ decidedBy: "my-rules", reason: "matches rule touch" });
+	});
+
+	it("runs Pi's shell command prefix inside the sandbox, before the command", async () => {
+		const outside = outsideFolder();
+		const test = setup({ shellCommandPrefix: `GREETING=hello; touch ${outside}/from-prefix` });
+
+		const result = await test.bash({ command: "echo $GREETING" });
+
+		expect(result.text).toContain("hello\n");
+		expect(existsSync(join(outside, "from-prefix"))).toBe(false);
+	});
+
+	it("runs nothing and returns the user's note when the user denies an escalation", async () => {
+		const test = setup({}, { select: "Deny", input: "Use the lockfile versions." });
+
+		await expect(
+			test.bash({
+				command: "echo ran > ran.txt",
+				escalation: { reason: "needs the registry", access: { network: true } },
+			}),
+		).rejects.toThrow("Denied by human. Use the lockfile versions.");
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+		expect(test.decisions[0]).toMatchObject({
+			decision: "deny",
+			decidedBy: "human",
+			reason: "Use the lockfile versions.",
+		});
+	});
+
+	it("denies an escalation when there is no screen to ask on", async () => {
+		const test = setup();
+
+		await expect(test.bash({ command: "echo hi", escalation: { reason: "why not", access: "full" } })).rejects.toThrow(
+			"Denied by pipeline. No stage decided. Pi has no screen to ask the user on in this mode, so only a rule can approve an escalation.",
+		);
+	});
+
+	it("denies a command a rule forbids, with the rule's reason, even when the model escalates", async () => {
+		const test = setup(
+			RULES([{ words: ["git", "push", "--force"], outcome: "deny", reason: "Use --force-with-lease." }]),
+			{
+				select: "Approve",
+			},
+		);
+
+		await expect(
+			test.bash({
+				command: "git add -A && git push --force",
+				escalation: { reason: "overwrite the branch", access: "full" },
+			}),
+		).rejects.toThrow("Denied by my-rules. Use --force-with-lease.");
+		expect(test.asked).toEqual([]);
+	});
+
+	it("runs nothing when the sandbox settings are wrong, and says which one and how to fix it", async () => {
+		const test = setup({ sandbox: { netwrok: true } }, {});
+		const problem =
+			"Nothing runs, because the sandbox settings are wrong: sandbox.netwrok is not a setting; the settings here are enabled, network, write, denyRead, stages. Fix the sandbox section of ~/.pi/agent/settings.json or the project's .pi/settings.json, then run /reload.";
+
+		test.start();
+		expect(test.notified).toEqual([`error: ${problem}`]);
+
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it("says nothing at the start of a session when the settings are fine", () => {
+		const test = setup({}, {});
+
+		test.start();
+
+		expect(test.notified).toEqual([]);
+	});
+
+	it("shows the user the full path of a relative path the model asked for", async () => {
+		const test = setup({}, { select: "Deny" });
+		mkdirSync(join(test.cwd, "cache"));
+
+		await expect(
+			test.bash({ command: "echo hi", escalation: { reason: "cache", access: { write: ["cache"] } } }),
+		).rejects.toThrow("Denied by human.");
+		expect(test.asked).toEqual([
+			`Run this command with the sandbox plus write ${test.cwd}/cache?\n\necho hi\n\nReason: cache`,
+		]);
+	});
+
+	it.runIf(process.platform === "linux")(
+		"refuses a write path that does not exist before anyone is asked",
+		async () => {
+			const test = setup({}, { select: "Approve" });
+
+			await expect(
+				test.bash({ command: "echo hi", escalation: { reason: "cache", access: { write: ["/nonexistent/cache"] } } }),
+			).rejects.toThrow("The write path /nonexistent/cache does not exist");
+			expect(test.asked).toEqual([]);
+		},
+	);
+
+	it("switches off and back on with /sandbox, for this session, and records each switch", async () => {
+		const outside = outsideFolder();
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("off");
+		const off = await test.bash({ command: `echo ran > ${quoted(join(outside, "off.txt"))}` });
+		await test.command("on");
+		const on = await test.bash({ command: `echo ran > ${quoted(join(outside, "on.txt"))}` });
+
+		expect(off.isError).toBe(false);
+		expect(existsSync(join(outside, "off.txt"))).toBe(true);
+		expect(on.isError).toBe(true);
+		expect(existsSync(join(outside, "on.txt"))).toBe(false);
+		expect(test.notified).toEqual([
+			"warning: The sandbox is off. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it back on, and a restart, /reload, /new, or /resume returns it to what the settings say.",
+			"info: The sandbox is on.",
+		]);
+		expect(test.statuses).toEqual([undefined, "sandbox off", undefined]);
+		expect(test.switches).toEqual([{ on: false }, { on: true }]);
+		expect(test.decisions.map((decision) => decision.decision)).toEqual(["approve"]);
+		expect(test.tool().description).toContain("Commands run inside a sandbox.");
+	});
+
+	it("runs a call by the switch as it stands, whichever tool Pi was still holding", async () => {
+		const outside = outsideFolder();
+		const test = setup({}, {});
+		test.start();
+		const heldWhileOn = test.tool();
+
+		await test.command("off");
+		const heldWhileOff = test.tool();
+		const afterOff = await test.bash(
+			{ command: `echo ran > ${quoted(join(outside, "off.txt"))}` },
+			undefined,
+			heldWhileOn,
+		);
+		await test.command("on");
+		const afterOn = await test.bash(
+			{ command: `echo ran > ${quoted(join(outside, "on.txt"))}` },
+			undefined,
+			heldWhileOff,
+		);
+
+		expect(afterOff.isError).toBe(false);
+		expect(existsSync(join(outside, "off.txt"))).toBe(true);
+		expect(afterOn.isError).toBe(true);
+		expect(existsSync(join(outside, "on.txt"))).toBe(false);
+		expect(test.decisions.map((decision) => decision.decision)).toEqual(["approve"]);
+	});
+
+	it("leaves the hint off a command that was blocked while the user switched the sandbox off", async () => {
+		const outside = outsideFolder();
+		const test = setup({}, {});
+		test.start();
+
+		const running = test.bash({ command: `sleep 0.3; echo ran > ${quoted(join(outside, "late.txt"))}` });
+		await test.command("off");
+		const result = await running;
+
+		expect(result.isError).toBe(true);
+		expect(existsSync(join(outside, "late.txt"))).toBe(false);
+		expect(result.text).not.toContain(HINT);
+	});
+
+	it("runs with a shell from the home folder inside the sandbox", async () => {
+		homeWithShell();
+		const test = setup({ shellPath: "~/bin/sh" }, {});
+
+		test.start();
+
+		expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
+	});
+
+	it("refuses a write grant inside a path that stays read-only, before anyone is asked", async () => {
+		const test = setup({}, { select: "Approve" });
+		mkdirSync(join(test.cwd, ".pi"));
+		writeFileSync(join(test.cwd, ".pi", "settings.json"), "{}");
+
+		await expect(
+			test.bash({
+				command: "echo {} > .pi/settings.json",
+				escalation: { reason: "edit the settings", access: { write: [".pi/settings.json"] } },
+			}),
+		).rejects.toThrow(
+			`The write path ${test.cwd}/.pi/settings.json stays read-only in the sandbox whatever is granted. Ask for "full" access if the command must write there.`,
+		);
+		expect(test.asked).toEqual([]);
+	});
+
+	it("runs nothing when Pi could not load a settings file, even after the file is fixed, until Pi loads it again", async () => {
+		const test = setup({}, {});
+		const file = join(test.cwd, ".pi", "settings.json");
+		mkdirSync(join(test.cwd, ".pi"));
+		writeFileSync(file, '{ "sandbox": { "network": false, } }');
+		const problem = `Nothing runs, because Pi cannot load ${file}, so it uses nothing in it (`;
+
+		test.start();
+		expect(test.notified).toHaveLength(1);
+		expect(test.notified[0]).toContain(problem);
+		expect(test.notified[0]).toMatch(/\)\. Fix the file, then run \/reload\.$/);
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
+
+		writeFileSync(file, '{ "sandbox": { "network": false } }');
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it("leaves the settings file of a project the user does not trust alone, as Pi does", async () => {
+		const test = setup({}, {});
+		test.trust.project = false;
+		mkdirSync(join(test.cwd, ".pi"));
+		writeFileSync(join(test.cwd, ".pi", "settings.json"), "{ not json");
+
+		test.start();
+		const result = await test.bash({ command: "echo ran" });
+
+		expect(test.notified).toEqual([]);
+		expect(result.text).toContain("ran");
+	});
+});

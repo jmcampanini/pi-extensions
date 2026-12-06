@@ -1,0 +1,218 @@
+import {
+	accessSync,
+	closeSync,
+	constants,
+	existsSync,
+	fstatSync,
+	lstatSync,
+	openSync,
+	readFileSync,
+	statSync,
+} from "node:fs";
+import { dirname } from "node:path";
+import { isRecord, isStringArray, parseAccess } from "./access.ts";
+import type { Rule } from "./review/rules.ts";
+
+export type StageSettings = { id: string; onError: "deny" | "pass"; contextOnly: boolean } & (
+	| { type: "rules"; rules: Rule[] }
+	| { type: "sandbox-by-default" }
+	| { type: "human" }
+);
+
+export interface SandboxSettings {
+	/** Whether a sandboxed command reaches the network without asking. */
+	network: boolean;
+	/** Paths a sandboxed command can write to. */
+	write: string[];
+	/** Paths a sandboxed command cannot read. */
+	denyRead: string[];
+	/** The review pipeline, in order. */
+	stages: StageSettings[];
+}
+
+export const DEFAULT_SANDBOX_SETTINGS: SandboxSettings = {
+	network: false,
+	write: [".", "/tmp"],
+	denyRead: ["~/.ssh", "~/.aws", "~/.gnupg"],
+	stages: [
+		{ id: "sandbox-by-default", type: "sandbox-by-default", onError: "deny", contextOnly: false },
+		{ id: "human", type: "human", onError: "deny", contextOnly: false },
+	],
+};
+
+/**
+ * Reads the `sandbox` key of Pi's merged settings. A missing field keeps its default. A field that is present
+ * and wrong throws, because a rule that is silently dropped or widened changes what runs without a sandbox.
+ */
+export function readSandboxSettings(settings: Record<string, unknown>): SandboxSettings {
+	if (settings.sandbox === undefined) return DEFAULT_SANDBOX_SETTINGS;
+
+	const section = object(settings.sandbox, "sandbox", ["enabled", "network", "write", "denyRead", "stages"]);
+	if (section.enabled !== undefined) boolean(section.enabled, "sandbox.enabled");
+	const stages =
+		section.stages === undefined
+			? DEFAULT_SANDBOX_SETTINGS.stages
+			: array(section.stages, "sandbox.stages").map(readStage);
+
+	if (stages.length === 0)
+		throw new Error("sandbox.stages is empty, so nothing could ever be approved; list at least one stage");
+	const duplicate = stages.find((stage, index) => stages.findIndex((other) => other.id === stage.id) !== index);
+	if (duplicate) throw new Error(`sandbox.stages has two stages with the id "${duplicate.id}"`);
+
+	return {
+		network: optional(section.network, "sandbox.network", boolean) ?? DEFAULT_SANDBOX_SETTINGS.network,
+		write: optional(section.write, "sandbox.write", strings) ?? DEFAULT_SANDBOX_SETTINGS.write,
+		denyRead: optional(section.denyRead, "sandbox.denyRead", strings) ?? DEFAULT_SANDBOX_SETTINGS.denyRead,
+		stages,
+	};
+}
+
+/**
+ * Whether the settings leave the sandbox on. Only `"enabled": false` switches it off, so a misspelled key or a
+ * value of another kind leaves it on, where `readSandboxSettings` reports it.
+ */
+export function sandboxEnabled(settings: Record<string, unknown>): boolean {
+	return !(isRecord(settings.sandbox) && settings.sandbox.enabled === false);
+}
+
+/**
+ * Why Pi loaded nothing from one of its settings files, when that is so. Pi warns once at startup and goes on
+ * without the file, which drops the file's deny rules along with everything else in it.
+ */
+export function settingsFileProblem(paths: readonly string[]): string | undefined {
+	for (const path of paths) {
+		const why = whyPiSkips(path);
+		if (why !== undefined) return `Pi cannot load ${path}, so it uses nothing in it (${why})`;
+	}
+	return undefined;
+}
+
+function whyPiSkips(path: string): string | undefined {
+	if (!existsSync(path)) return undefined;
+	try {
+		// Pi locks a settings file before it reads it. The lock is a folder Pi makes next to the file, so their
+		// folder must be writable, and nothing but a folder may already have the lock's name.
+		accessSync(dirname(path), constants.W_OK);
+		const lock = lstatSync(`${path}.lock`, { throwIfNoEntry: false });
+		if (lock !== undefined && !lock.isDirectory()) return `${path}.lock is in the way of Pi's lock`;
+
+		const text = readWithoutWaiting(path);
+		if (text === "") return undefined;
+		const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
+		return typeof parsed === "object" && parsed !== null ? undefined : "it does not hold a JSON object";
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+
+/** Reads a file as Pi would, but without waiting on a pipe nobody writes to. */
+function readWithoutWaiting(path: string): string {
+	const descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const kind = fstatSync(descriptor);
+		if (kind.isFile()) return readFileSync(descriptor, "utf8");
+		// A settings file linked to /dev/null is switched off, and Pi reads it as empty.
+		if (kind.isCharacterDevice() && kind.rdev === statSync("/dev/null").rdev) return "";
+		throw new Error("it is not a regular file");
+	} finally {
+		closeSync(descriptor);
+	}
+}
+
+function readStage(raw: unknown, index: number): StageSettings {
+	const at = `sandbox.stages[${index}]`;
+	const stage = object(raw, at, ["id", "type", "onError", "contextOnly", "rules"]);
+
+	const id = stage.id;
+	if (typeof id !== "string" || id.length === 0) throw new Error(`${at}.id must be a non-empty string`);
+	const onError = stage.onError === undefined ? "deny" : stage.onError;
+	if (onError !== "deny" && onError !== "pass") throw new Error(`${at}.onError must be "deny" or "pass"`);
+	const common: Pick<StageSettings, "id" | "onError" | "contextOnly"> = {
+		id,
+		onError,
+		contextOnly: optional(stage.contextOnly, `${at}.contextOnly`, boolean) ?? false,
+	};
+
+	if (stage.type !== "rules" && stage.rules !== undefined)
+		throw new Error(`${at}.rules belongs only on a "rules" stage`);
+	switch (stage.type) {
+		case "rules":
+			return {
+				...common,
+				type: "rules",
+				rules: array(stage.rules === undefined ? [] : stage.rules, `${at}.rules`).map((rule, n) =>
+					readRule(rule, `${at}.rules[${n}]`),
+				),
+			};
+		case "sandbox-by-default":
+		case "human":
+			return { ...common, type: stage.type };
+		default:
+			throw new Error(`${at}.type must be "rules", "sandbox-by-default", or "human"`);
+	}
+}
+
+function readRule(raw: unknown, at: string): Rule {
+	const rule = object(raw, at, ["words", "outcome", "access", "reason"]);
+
+	const words = rule.words;
+	if (!isStringArray(words) || words.length === 0) throw new Error(`${at}.words must be a non-empty array of strings`);
+	if (rule.outcome !== "approve" && rule.outcome !== "deny" && rule.outcome !== "helper") {
+		throw new Error(`${at}.outcome must be "approve", "deny", or "helper"`);
+	}
+	if (rule.outcome !== "approve" && rule.access !== undefined)
+		throw new Error(`${at}.access belongs only on an "approve" rule`);
+	if (rule.outcome !== "deny" && rule.reason !== undefined)
+		throw new Error(`${at}.reason belongs only on a "deny" rule`);
+
+	switch (rule.outcome) {
+		case "approve": {
+			const access = rule.access === undefined ? "full" : parseAccess(rule.access);
+			if (access === undefined) {
+				throw new Error(`${at}.access must be "sandbox", "full", or an object with network, write, and read`);
+			}
+			return { words, outcome: "approve", access };
+		}
+		case "deny": {
+			const reason = optional(rule.reason, `${at}.reason`, string);
+			return reason === undefined ? { words, outcome: "deny" } : { words, outcome: "deny", reason };
+		}
+		case "helper":
+			return { words, outcome: "helper" };
+	}
+}
+
+function object(raw: unknown, at: string, known: readonly string[]): Record<string, unknown> {
+	if (!isRecord(raw)) throw new Error(`${at} must be an object`);
+
+	const unknown = Object.keys(raw).find((key) => !known.includes(key));
+	if (unknown !== undefined)
+		throw new Error(`${at}.${unknown} is not a setting; the settings here are ${known.join(", ")}`);
+	return raw;
+}
+
+function array(raw: unknown, at: string): unknown[] {
+	if (!Array.isArray(raw)) throw new Error(`${at} must be an array`);
+	return raw;
+}
+
+function optional<T>(raw: unknown, at: string, read: (raw: unknown, at: string) => T): T | undefined {
+	return raw === undefined ? undefined : read(raw, at);
+}
+
+function boolean(raw: unknown, at: string): boolean {
+	if (typeof raw !== "boolean") {
+		throw new Error(`${at} must be true or false${typeof raw === "string" ? ", written without quotes" : ""}`);
+	}
+	return raw;
+}
+
+function string(raw: unknown, at: string): string {
+	if (typeof raw !== "string") throw new Error(`${at} must be a string`);
+	return raw;
+}
+
+function strings(raw: unknown, at: string): string[] {
+	if (!isStringArray(raw)) throw new Error(`${at} must be an array of strings`);
+	return raw;
+}

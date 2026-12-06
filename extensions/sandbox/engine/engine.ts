@@ -1,0 +1,132 @@
+import { spawnSync } from "node:child_process";
+import { accessSync, constants, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, isAbsolute, join } from "node:path";
+import { type PathKind, planBubblewrap } from "./linux/bubblewrap.ts";
+import { isInside, type SandboxPolicy } from "./policy.ts";
+import { unixSocketFilter } from "./linux/seccomp.ts";
+import { seatbeltProfile } from "./macos/seatbelt.ts";
+
+const SEATBELT = "/usr/bin/sandbox-exec";
+
+/** A program to start directly, with no shell in between, that runs one command inside the sandbox. */
+export interface Launch {
+	file: string;
+	args: string[];
+	/** What the program reads from descriptors 3 and up, in order. */
+	inputs: Buffer[];
+	/** Removes what the sandbox left on the host. Call it once the program has finished. */
+	cleanUp(): void;
+}
+
+export interface Engine {
+	/** How to run `command` under `shellPath`, or Pi's default shell, inside a sandbox with the reach `policy` describes. */
+	launch(command: string, policy: SandboxPolicy, shellPath?: string): Launch;
+}
+
+/**
+ * The sandbox this machine has, or why it has none. `writable` are the folders a sandboxed command can write to
+ * by default: a launcher found inside one could have been planted by an earlier command, so it is passed over.
+ */
+export function findEngine(writable: readonly string[]): Engine | { problem: string } {
+	if (process.platform === "darwin") {
+		if (kindOf(SEATBELT) !== "file")
+			return { problem: `${SEATBELT} is missing, and macOS commands are sandboxed with it.` };
+		// macOS gives each user a temp folder outside /tmp, and mktemp and most tools use it.
+		const temp = realpathSync(tmpdir());
+		return {
+			launch: (command, policy, shellPath) => ({
+				file: SEATBELT,
+				args: ["-p", seatbeltProfile({ ...policy, write: [...policy.write, temp] }), ...inShell(command, shellPath)],
+				inputs: [],
+				cleanUp: () => {},
+			}),
+		};
+	}
+	if (process.platform !== "linux")
+		return { problem: `There is no sandbox for ${process.platform}. Only Linux and macOS are supported.` };
+
+	const filter = unixSocketFilter(process.arch);
+	if (filter === undefined)
+		return {
+			problem: `There is no Unix socket filter for ${process.arch}. Only x64 and arm64 are supported on Linux.`,
+		};
+	const bubblewrap = findOnPath("bwrap", writable);
+	if (bubblewrap === undefined) {
+		return {
+			problem:
+				"Bubblewrap was not found. Install the bubblewrap package so that bwrap is on PATH, outside the project and /tmp.",
+		};
+	}
+	// Bubblewrap itself stays read-only in every sandbox, so no write grant lets a command replace it.
+	const plan = (policy: SandboxPolicy) =>
+		planBubblewrap({ ...policy, readOnly: [...policy.readOnly, { path: bubblewrap, placeholder: "none" }] }, kindOf);
+
+	const empty = { network: false, write: [], denyRead: [], reopen: [], readOnly: [] };
+	const trial = spawnSync(bubblewrap, ["--seccomp", "0", ...plan(empty).args, "true"], {
+		input: filter,
+		encoding: "utf8",
+	});
+	if (trial.status !== 0) {
+		return {
+			problem: `Bubblewrap could not build a sandbox (${(trial.error?.message ?? trial.stderr).trim()}). It needs unprivileged user namespaces, which some systems turn off through AppArmor or the kernel.unprivileged_userns_clone setting.`,
+		};
+	}
+
+	return {
+		launch: (command, policy, shellPath) => {
+			const { args, leftovers } = plan(policy);
+			return {
+				file: bubblewrap,
+				args: ["--seccomp", "3", ...args, "--", ...inShell(command, shellPath)],
+				inputs: [filter],
+				cleanUp: () => {
+					for (const { path, kind } of leftovers) {
+						try {
+							if (kind === "folder") rmdirSync(path);
+							else if (statSync(path).size === 0) unlinkSync(path);
+						} catch {
+							// Something else changed the path since, so it is no longer ours to remove.
+						}
+					}
+				},
+			};
+		},
+	};
+}
+
+function inShell(command: string, shellPath: string | undefined): string[] {
+	return [shellPath ?? defaultShell(), "-c", command];
+}
+
+/**
+ * Pi's own choice of shell (`/bin/bash`, else bash on PATH, else sh), made without running anything on the host:
+ * a bare name is looked up again inside the sandbox.
+ */
+function defaultShell(): string {
+	if (kindOf("/bin/bash") === "file") return "/bin/bash";
+	return findOnPath("bash", []) === undefined ? "sh" : "bash";
+}
+
+function findOnPath(name: string, writable: readonly string[]): string | undefined {
+	for (const folder of (process.env.PATH ?? "").split(delimiter)) {
+		if (!isAbsolute(folder)) continue;
+		try {
+			const found = realpathSync(join(folder, name));
+			if (writable.some((root) => isInside(found, root))) continue;
+			accessSync(found, constants.X_OK);
+			return found;
+		} catch {
+			// Not in this folder.
+		}
+	}
+	return undefined;
+}
+
+function kindOf(path: string): PathKind {
+	try {
+		return statSync(path).isDirectory() ? "folder" : "file";
+	} catch {
+		return "missing";
+	}
+}
