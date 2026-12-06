@@ -1,35 +1,28 @@
 import { spawnSync } from "node:child_process";
-import {
-	accessSync,
-	constants,
-	mkdirSync,
-	readFileSync,
-	realpathSync,
-	rmdirSync,
-	statSync,
-	unlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { accessSync, constants, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { getAgentDir, getShellConfig } from "@earendil-works/pi-coding-agent";
+import { getShellConfig } from "@earendil-works/pi-coding-agent";
 import { type PathKind, planBubblewrap } from "./bubblewrap.ts";
 import { isInside, type SandboxPolicy } from "./policy.ts";
 import { unixSocketFilter } from "./seccomp.ts";
 import { seatbeltProfile } from "./seatbelt.ts";
 
 const SEATBELT = "/usr/bin/sandbox-exec";
-const FILTER_FD = "9";
 
-export interface SandboxedCommand {
-	/** A shell command that runs the original command inside the sandbox. */
-	command: string;
-	/** Removes what the sandbox left on the host. Call it once the command has finished. */
+/** A program to start directly, with no shell in between, that runs one command inside the sandbox. */
+export interface Launch {
+	file: string;
+	args: string[];
+	/** What the program reads from descriptors 3 and up, in order. */
+	inputs: Buffer[];
+	/** Removes what the sandbox left on the host. Call it once the program has finished. */
 	cleanUp(): void;
 }
 
 export interface Engine {
-	/** Wraps `command` so that `shellPath`, or Pi's default shell, runs it inside a sandbox with the reach `policy` describes. */
-	wrap(command: string, policy: SandboxPolicy, shellPath?: string): SandboxedCommand;
+	/** How to run `command` under `shellPath`, or Pi's default shell, inside a sandbox with the reach `policy` describes. */
+	launch(command: string, policy: SandboxPolicy, shellPath?: string): Launch;
 }
 
 /**
@@ -43,9 +36,13 @@ export function findEngine(
 	if (platform === "darwin") {
 		if (kindOf(SEATBELT) !== "file")
 			return { problem: `${SEATBELT} is missing, and macOS commands are sandboxed with it.` };
+		// macOS gives each user a temp folder outside /tmp, and mktemp and most tools use it.
+		const temp = realpathSync(tmpdir());
 		return {
-			wrap: (command, policy, shellPath) => ({
-				command: shellWords(["exec", SEATBELT, "-p", seatbeltProfile(policy), ...inShell(command, shellPath)]),
+			launch: (command, policy, shellPath) => ({
+				file: SEATBELT,
+				args: ["-p", seatbeltProfile({ ...policy, write: [...policy.write, temp] }), ...inShell(command, shellPath)],
+				inputs: [],
 				cleanUp: () => {},
 			}),
 		};
@@ -65,21 +62,15 @@ export function findEngine(
 				"Bubblewrap was not found. Install the bubblewrap package so that bwrap is on PATH, outside the project and /tmp.",
 		};
 	}
-	const filterFile = join(getAgentDir(), "sandbox", `no-unix-sockets-${process.arch}.bpf`);
-	const sandboxed = (policy: SandboxPolicy) => {
-		keepFile(filterFile, filter);
-		const plan = planBubblewrap(policy, kindOf, [bubblewrap, filterFile]);
-		return { ...plan, args: ["--seccomp", FILTER_FD, ...plan.args] };
-	};
+	// Bubblewrap itself stays read-only in every sandbox, so no write grant lets a command replace it.
+	const plan = (policy: SandboxPolicy) =>
+		planBubblewrap({ ...policy, readOnly: [...policy.readOnly, { path: bubblewrap, placeholder: "none" }] }, kindOf);
 
-	const trial = spawnSync(
-		"sh",
-		[
-			"-c",
-			`${shellWords([bubblewrap, ...sandboxed({ network: false, write: [], denyRead: [], reopen: [], readOnly: [] }).args, "true"])} ${FILTER_FD}<${shellWords([filterFile])}`,
-		],
-		{ encoding: "utf8" },
-	);
+	const empty = { network: false, write: [], denyRead: [], reopen: [], readOnly: [] };
+	const trial = spawnSync(bubblewrap, ["--seccomp", "0", ...plan(empty).args, "true"], {
+		input: filter,
+		encoding: "utf8",
+	});
 	if (trial.status !== 0) {
 		return {
 			problem: `Bubblewrap could not build a sandbox (${(trial.error?.message ?? trial.stderr).trim()}). It needs unprivileged user namespaces, which some systems turn off through AppArmor or the kernel.unprivileged_userns_clone setting.`,
@@ -87,12 +78,14 @@ export function findEngine(
 	}
 
 	return {
-		wrap: (command, policy, shellPath) => {
-			const plan = sandboxed(policy);
+		launch: (command, policy, shellPath) => {
+			const { args, leftovers } = plan(policy);
 			return {
-				command: `${shellWords(["exec", bubblewrap, ...plan.args, "--", ...inShell(command, shellPath)])} ${FILTER_FD}<${shellWords([filterFile])}`,
+				file: bubblewrap,
+				args: ["--seccomp", "3", ...args, "--", ...inShell(command, shellPath)],
+				inputs: [filter],
 				cleanUp: () => {
-					for (const { path, kind } of plan.leftovers) {
+					for (const { path, kind } of leftovers) {
 						try {
 							if (kind === "folder") rmdirSync(path);
 							else if (statSync(path).size === 0) unlinkSync(path);
@@ -126,24 +119,10 @@ function findOnPath(name: string, writable: readonly string[]): string | undefin
 	return undefined;
 }
 
-function keepFile(path: string, content: Buffer): void {
-	try {
-		if (readFileSync(path).equals(content)) return;
-	} catch {
-		// Missing, so it is written below.
-	}
-	mkdirSync(join(path, ".."), { recursive: true });
-	writeFileSync(path, content);
-}
-
 function kindOf(path: string): PathKind {
 	try {
 		return statSync(path).isDirectory() ? "folder" : "file";
 	} catch {
 		return "missing";
 	}
-}
-
-function shellWords(words: readonly string[]): string {
-	return words.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
 }

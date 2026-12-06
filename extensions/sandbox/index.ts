@@ -3,10 +3,11 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type Engine, findEngine, type SandboxedCommand } from "./engine.ts";
+import { type Engine, findEngine } from "./engine.ts";
 import { sandboxBlockHint } from "./hint.ts";
 import { absolutePath, resolvePolicy } from "./policy.ts";
 import { type Escalation, review } from "./review.ts";
+import { run } from "./run.ts";
 import { readSandboxSettings } from "./settings.ts";
 import { buildStages, type Prompter } from "./stages.ts";
 
@@ -100,32 +101,35 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			if (decision.decision === "deny") throw new Error(`Denied by ${decision.decidedBy}. ${decision.reason}`);
 
 			const { shellPath, shellCommandPrefix } = pi.getSettings();
-			const shell = {
-				...(shellPath === undefined ? {} : { shellPath }),
-				...(shellCommandPrefix === undefined ? {} : { commandPrefix: shellCommandPrefix }),
-			};
+			const prefix = shellCommandPrefix === undefined ? {} : { commandPrefix: shellCommandPrefix };
 			const call = { command, ...(timeout === undefined ? {} : { timeout }) };
-			if (decision.access === "full")
-				return createBashToolDefinition(ctx.cwd, shell).execute(toolCallId, call, signal, onUpdate, ctx);
+			if (decision.access === "full") {
+				const unsandboxed = createBashToolDefinition(ctx.cwd, {
+					...prefix,
+					...(shellPath === undefined ? {} : { shellPath }),
+				});
+				return unsandboxed.execute(toolCallId, call, signal, onUpdate, ctx);
+			}
 
 			const policy = resolvePolicy(settings, decision.access, where);
 			const sandbox = engine;
-			let sandboxed: SandboxedCommand | undefined;
-			const sandboxedBash = createBashToolDefinition(ctx.cwd, {
-				...shell,
-				spawnHook: (spawn) => {
-					sandboxed = sandbox.wrap(spawn.command, policy, shellPath);
-					return { ...spawn, command: sandboxed.command };
+			const sandboxed = createBashToolDefinition(ctx.cwd, {
+				...prefix,
+				operations: {
+					exec: async (prefixedCommand, cwd, options) => {
+						const launch = sandbox.launch(prefixedCommand, policy, shellPath);
+						try {
+							return await run(launch, cwd, options);
+						} finally {
+							launch.cleanUp();
+						}
+					},
 				},
 			});
-			try {
-				const result = await sandboxedBash.execute(toolCallId, call, signal, onUpdate, ctx);
+			const result = await sandboxed.execute(toolCallId, call, signal, onUpdate, ctx);
 
-				const hint = result.isError ? sandboxBlockHint(textOf(result.content), policy) : undefined;
-				return hint === undefined ? result : { ...result, content: [...result.content, { type: "text", text: hint }] };
-			} finally {
-				sandboxed?.cleanUp();
-			}
+			const hint = result.isError ? sandboxBlockHint(textOf(result.content), policy) : undefined;
+			return hint === undefined ? result : { ...result, content: [...result.content, { type: "text", text: hint }] };
 		},
 	});
 }

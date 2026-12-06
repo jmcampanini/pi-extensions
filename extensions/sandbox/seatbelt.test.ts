@@ -15,6 +15,8 @@ describe("seatbeltProfile", () => {
 			[
 				"(version 1)",
 				"(allow default)",
+				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents"))',
+				"(deny appleevent-send)",
 				"(deny network*)",
 				"(deny file-write*)",
 				'(allow file-write* (subpath "/dev") (subpath "/repo") (subpath "/private/tmp"))',
@@ -32,8 +34,8 @@ describe("seatbeltProfile", () => {
 				{ path: "/Users/me/.ssh/config", writable: false },
 			],
 			readOnly: [
-				{ path: "/repo/.pi", kind: "folder" },
-				{ path: "/repo/.git/config", kind: "file" },
+				{ path: "/repo/.pi", placeholder: "folder" },
+				{ path: "/repo/.git/config", placeholder: "file" },
 			],
 		});
 
@@ -41,15 +43,37 @@ describe("seatbeltProfile", () => {
 			[
 				"(version 1)",
 				"(allow default)",
+				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents"))',
+				"(deny appleevent-send)",
 				"(deny file-write*)",
 				'(allow file-write* (subpath "/dev") (subpath "/repo") (subpath "/Users/me/.ssh/known_hosts"))',
 				'(deny file-read* (subpath "/Users/me/.ssh"))',
 				'(deny file-write* (subpath "/Users/me/.ssh"))',
 				'(allow file-read* (subpath "/Users/me/.ssh/known_hosts") (subpath "/Users/me/.ssh/config"))',
 				'(allow file-write* (subpath "/Users/me/.ssh/known_hosts"))',
-				'(deny file-write* (subpath "/repo/.pi") (subpath "/repo/.git/config"))',
+				'(deny file-write* (subpath "/repo/.pi"))',
+				'(deny file-write* (subpath "/repo/.git/config"))',
 			].join("\n"),
 		);
+	});
+
+	it("keeps a protected folder's exception writable, and what is protected inside the exception read-only", () => {
+		const profile = seatbeltProfile({
+			network: true,
+			write: ["/main/.git"],
+			denyRead: [],
+			reopen: [],
+			readOnly: [
+				{ path: "/main/.git/worktrees", placeholder: "none", except: "/main/.git/worktrees/mine" },
+				{ path: "/main/.git/worktrees/mine/config.worktree", placeholder: "file" },
+			],
+		});
+
+		expect(profile.split("\n").slice(-3)).toEqual([
+			'(deny file-write* (subpath "/main/.git/worktrees"))',
+			'(allow file-write* (subpath "/main/.git/worktrees/mine"))',
+			'(deny file-write* (subpath "/main/.git/worktrees/mine/config.worktree"))',
+		]);
 	});
 
 	it("escapes quotes and backslashes in a path", () => {

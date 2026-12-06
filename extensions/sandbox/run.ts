@@ -1,0 +1,101 @@
+import { spawn } from "node:child_process";
+import { constants } from "node:os";
+import type { BashOperations } from "@earendil-works/pi-coding-agent";
+import type { Launch } from "./engine.ts";
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+/** How long the output may stay quiet after the program exits before a leftover background writer is given up on. */
+const QUIET_AFTER_EXIT_MS = 100;
+
+const running = new Set<number>();
+process.once("exit", () => running.forEach(killGroup));
+
+/**
+ * Starts a launch and reports its output and exit the way Pi's bash tool expects from its `exec` operation:
+ * a timeout rejects with `timeout:<seconds>`, a cancelled call rejects with `aborted`, and a program killed
+ * by a signal exits with 128 plus the signal number.
+ */
+export async function run(
+	launch: Launch,
+	cwd: string,
+	options: Parameters<BashOperations["exec"]>[2],
+): Promise<{ exitCode: number }> {
+	const { onData, signal, timeout, env } = options;
+	if (timeout !== undefined && !(Number.isFinite(timeout) && timeout > 0)) {
+		throw new Error("Invalid timeout: must be a finite number of seconds");
+	}
+	if (signal?.aborted) throw new Error("aborted");
+
+	return await new Promise((resolve, reject) => {
+		const child = spawn(launch.file, launch.args, {
+			cwd,
+			detached: true,
+			...(env === undefined ? {} : { env }),
+			stdio: ["ignore", "pipe", "pipe", ...launch.inputs.map(() => "pipe" as const)],
+		});
+		launch.inputs.forEach((input, index) => {
+			const pipe = child.stdio[3 + index];
+			if (pipe && "end" in pipe) pipe.on("error", () => {}).end(input);
+		});
+		const pid = child.pid;
+		if (pid !== undefined) running.add(pid);
+
+		let timedOut = false;
+		let exit: { exitCode: number } | undefined;
+		let quiet: NodeJS.Timeout | undefined;
+		const stop = (): void => {
+			if (pid !== undefined) killGroup(pid);
+		};
+		const deadline =
+			timeout === undefined
+				? undefined
+				: setTimeout(
+						() => {
+							timedOut = true;
+							stop();
+						},
+						Math.min(timeout * 1000, MAX_TIMEOUT_MS),
+					);
+
+		const finish = (error?: Error): void => {
+			clearTimeout(deadline);
+			clearTimeout(quiet);
+			signal?.removeEventListener("abort", stop);
+			if (pid !== undefined) running.delete(pid);
+			child.removeAllListeners();
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+
+			if (error) reject(error);
+			else if (signal?.aborted) reject(new Error("aborted"));
+			else if (timedOut) reject(new Error(`timeout:${timeout}`));
+			else resolve(exit ?? { exitCode: 1 });
+		};
+		const waitForQuiet = (): void => {
+			clearTimeout(quiet);
+			quiet = setTimeout(finish, QUIET_AFTER_EXIT_MS);
+		};
+		const forward = (data: Buffer): void => {
+			onData(data);
+			if (exit !== undefined) waitForQuiet();
+		};
+
+		child.stdout?.on("data", forward);
+		child.stderr?.on("data", forward);
+		signal?.addEventListener("abort", stop, { once: true });
+		child.once("error", finish);
+		child.once("exit", (code, killedBy) => {
+			exit = { exitCode: code ?? (killedBy === null ? 1 : 128 + constants.signals[killedBy]) };
+			waitForQuiet();
+		});
+		child.once("close", () => finish());
+	});
+}
+
+function killGroup(pid: number): void {
+	try {
+		process.kill(-pid, "SIGKILL");
+	} catch {
+		// Already gone.
+	}
+}

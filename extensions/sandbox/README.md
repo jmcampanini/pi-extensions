@@ -117,8 +117,9 @@ An approving rule takes the whole line out of the default sandbox, helpers inclu
 A sandboxed command can read the whole machine except the `denyRead` paths, and can write only to the `write` paths. Two additions are built in:
 
 - The repository's git folder is writable, including the shared one of a linked worktree that sits outside the project, so commits work. A worktree's `.git` file is believed only when the folder it points at names the worktree back, so a command cannot repoint it to open another folder.
-- The project's `.pi` folder and the git folder's `hooks`, `config`, and `config.worktree` stay read-only, because each can make a later command run outside the sandbox. Only `"full"` access can write to them.
-- On Linux a sandboxed command cannot open a Unix socket, with or without network access. Services that listen on one, such as systemd, D-Bus, Docker, and tmux, would otherwise run commands outside the sandbox on its behalf.
+- The project's `.pi` folder and the git folder's `hooks`, `config`, and `config.worktree` stay read-only, because each can make a later command run outside the sandbox. The records git keeps of other worktrees stay read-only too, so a command changes only the worktree it runs in. Only `"full"` access can write to them.
+- On Linux a sandboxed command cannot open a Unix socket or make a datagram socket pair, with or without network access. Services that listen on a socket file, such as systemd, D-Bus, Docker, and tmux, would otherwise run commands outside the sandbox on its behalf.
+- On macOS the per-user temp folder that `$TMPDIR` names is writable as well as `/tmp`, and LaunchServices and Apple Events are denied, so `open` and `osascript` cannot start a program outside the sandbox.
 
 Access granted by an approval adds to this for one command. A granted path that covers a `denyRead` entry lifts it, and a granted path inside one opens only that path.
 
@@ -140,12 +141,13 @@ Each decision is also saved in the session file as a `sandbox-decision` entry, w
 - On Linux a `denyRead` folder appears as an empty folder that cannot be listed, and a `denyRead` file reads as empty. A `write` path that does not exist is skipped.
 - A helper in an approved line gets that line's access.
 - Git protection covers the default `hooks` folder and the config files. Hooks kept elsewhere through `core.hooksPath` are ordinary project files, which a sandboxed command can edit like any other. A submodule's git folder is not writable, so commits inside a submodule need an escalation.
-- On Linux `bwrap` is taken from the first `PATH` folder that a sandboxed command cannot write to. Programs built for a second architecture, such as 32-bit programs on a 64-bit machine, are killed inside the sandbox, and programs that need a Unix socket of their own need `"full"` access.
-- The extension does not read T3 Code's runtime mode. It sandboxes and reviews the same way in every mode.
+- On Linux `bwrap` is taken from the first `PATH` folder that a sandboxed command cannot write to, and it is started directly, with no shell in between. Programs built for a second architecture, such as 32-bit programs on a 64-bit machine, are killed inside the sandbox, and programs that need a Unix socket of their own need `"full"` access.
+- From a repository's main checkout, `git worktree add` and `git worktree remove` need `"full"` access, because they write the records of other worktrees.
+- macOS confinement is weaker than Linux. The Seatbelt profile allows Mach services unless it names them, and it names only LaunchServices and Apple Events, so other routes to `launchd` stay open. With `network` granted, a macOS command can also connect to Unix sockets.
 
 Planned work is in [ROADMAP.md](ROADMAP.md).
 
 
 ## Development
 
-`index.ts` registers the tool. `review.ts` is the pipeline, `stages.ts` builds the stages, and `rules.ts` with `shell.ts` holds rule matching. `policy.ts` turns settings and an access value into absolute paths, which `bubblewrap.ts` (with the socket filter in `seccomp.ts`) and `seatbelt.ts` turn into a sandbox, and `engine.ts` picks between them. The tests in `index.test.ts` that run commands need a working sandbox and are skipped where there is none.
+`index.ts` registers the tool. `review.ts` is the pipeline, `stages.ts` builds the stages, and `rules.ts` with `shell.ts` holds rule matching. `policy.ts` turns settings and an access value into absolute paths, which `bubblewrap.ts` (with the socket filter in `seccomp.ts`) and `seatbelt.ts` turn into a sandbox. `engine.ts` picks between them, and `run.ts` starts the result. The tests in `index.test.ts` that run commands need a working sandbox and are skipped where there is none.

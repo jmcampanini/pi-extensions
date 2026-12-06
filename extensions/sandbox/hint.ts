@@ -6,9 +6,10 @@ const FILE_SIGNS = [
 ];
 const NETWORK_SIGNS = [
 	/could not resolve host/i,
-	/could not connect to server/i,
+	/could ?n[o']t connect to server/i,
 	/temporary failure in name resolution/i,
 	/name or service not known/i,
+	/nodename nor servname provided/i,
 	/network is unreachable/i,
 	/\b(EAI_AGAIN|ENETUNREACH|ENOTFOUND)\b/,
 ];

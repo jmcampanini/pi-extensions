@@ -1,5 +1,16 @@
 import type { SandboxPolicy } from "./policy.ts";
 
+/**
+ * Mach services through which a command could ask macOS to start a program outside the sandbox: LaunchServices,
+ * which `open` uses, and Apple Events. The profile allows by default, so this closes the routes with a name and
+ * leaves others, such as launchd's own, open.
+ */
+const LAUNCH_SERVICES = [
+	"com.apple.coreservices.launchservicesd",
+	"com.apple.lsd.mapdb",
+	"com.apple.coreservices.appleevents",
+];
+
 /** A `sandbox-exec` profile that gives a command the reach `policy` describes. Later rules win over earlier ones. */
 export function seatbeltProfile(policy: SandboxPolicy): string {
 	const paths = (list: readonly string[]): string => list.map((path) => `(subpath ${quote(path)})`).join(" ");
@@ -9,6 +20,8 @@ export function seatbeltProfile(policy: SandboxPolicy): string {
 	return [
 		"(version 1)",
 		"(allow default)",
+		`(deny mach-lookup ${LAUNCH_SERVICES.map((name) => `(global-name ${quote(name)})`).join(" ")})`,
+		"(deny appleevent-send)",
 		...(policy.network ? [] : ["(deny network*)"]),
 		"(deny file-write*)",
 		`(allow file-write* ${paths(["/dev", ...policy.write])})`,
@@ -22,13 +35,13 @@ export function seatbeltProfile(policy: SandboxPolicy): string {
 			"allow file-write*",
 			policy.reopen.filter((reopened) => reopened.writable).map((reopened) => reopened.path),
 		),
-		...rule(
-			"deny file-write*",
-			policy.readOnly.map((kept) => kept.path),
-		),
+		...policy.readOnly.flatMap((kept) => [
+			...rule("deny file-write*", [kept.path]),
+			...rule("allow file-write*", kept.except === undefined ? [] : [kept.except]),
+		]),
 	].join("\n");
 }
 
-function quote(path: string): string {
-	return `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+function quote(text: string): string {
+	return `"${text.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }

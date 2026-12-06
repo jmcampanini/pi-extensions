@@ -1,13 +1,16 @@
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import type { SpecificAccess } from "./access.ts";
 import type { SandboxSettings } from "./settings.ts";
 
-/** A path that stays read-only. `kind` says what to put in its place when it does not exist, so it cannot be created. */
+/** A path that stays read-only inside a writable one. */
 export interface ProtectedPath {
 	path: string;
-	kind: "file" | "folder";
+	/** What to put in its place when it does not exist, so it cannot be created. "none" leaves a missing path alone. */
+	placeholder: "file" | "folder" | "none";
+	/** A path inside it that stays writable. */
+	except?: string;
 }
 
 /** What one sandboxed command may reach, as absolute paths with symlinks resolved. */
@@ -36,7 +39,7 @@ export function resolvePolicy(
 		...granted.read.map((path) => ({ path: absolute(path), writable: false })),
 	];
 	const git = gitPaths(absolute("."));
-	const readOnly: ProtectedPath[] = [{ path: absolute(CONFIG_DIR_NAME), kind: "folder" }, ...git.readOnly];
+	const readOnly: ProtectedPath[] = [{ path: absolute(CONFIG_DIR_NAME), placeholder: "folder" }, ...git.readOnly];
 	const denyRead = settings.denyRead
 		.map(absolute)
 		.filter((denied) => !grants.some((grant) => isInside(denied, grant.path)));
@@ -70,13 +73,14 @@ export function isInside(path: string, folder: string): boolean {
 
 /**
  * Git's own folder for the repository `cwd` is in. In a linked worktree that folder is outside the project,
- * so commits need it writable. Hooks and config stay read-only: both can run commands outside the sandbox later.
+ * so commits need it writable. Hooks and config stay read-only, because both can run commands outside the
+ * sandbox later, and so do the records of other worktrees.
  */
 function gitPaths(cwd: string): { write: string[]; readOnly: ProtectedPath[] } {
 	for (let folder = cwd; ; folder = dirname(folder)) {
 		const dotGit = join(folder, ".git");
 		const stats = lstatSync(dotGit, { throwIfNoEntry: false });
-		if (stats?.isDirectory()) return { write: [dotGit], readOnly: protectedIn(dotGit, dotGit) };
+		if (stats?.isDirectory()) return { write: [dotGit], readOnly: protectedIn(dotGit) };
 		if (stats?.isFile()) {
 			const own = linkedWorktreeFolder(dotGit);
 			if (own === undefined) return { write: [], readOnly: [] };
@@ -87,30 +91,49 @@ function gitPaths(cwd: string): { write: string[]; readOnly: ProtectedPath[] } {
 	}
 }
 
-function protectedIn(shared: string, own: string): ProtectedPath[] {
+function protectedIn(shared: string, own?: string): ProtectedPath[] {
 	return [
-		{ path: join(shared, "hooks"), kind: "folder" },
-		...unique([join(shared, "config"), join(shared, "config.worktree"), join(own, "config.worktree")]).map(
-			(path): ProtectedPath => ({ path, kind: "file" }),
-		),
+		{ path: join(shared, "hooks"), placeholder: "folder" },
+		{ path: join(shared, "config"), placeholder: "file" },
+		{ path: join(shared, "config.worktree"), placeholder: "file" },
+		{ path: join(shared, "worktrees"), placeholder: "none", ...(own === undefined ? {} : { except: own }) },
+		...(own === undefined ? [] : [{ path: join(own, "config.worktree"), placeholder: "file" } as const]),
 	];
 }
 
 /**
- * The `<repository>/.git/worktrees/<name>` folder a linked worktree's `.git` file points at. The file sits in
- * the project, where a sandboxed command can rewrite it, so the folder counts only when it names this worktree back.
+ * The `<repository>/.git/worktrees/<name>` folder a linked worktree's `.git` file points at. That file sits in
+ * the project, where a sandboxed command can rewrite it, so the folder counts only when it names this worktree
+ * back and sits inside something that is a git folder.
  */
 function linkedWorktreeFolder(dotGit: string): string | undefined {
-	const pointer = /^gitdir: (.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1];
+	const pointer = /^gitdir: (.+)$/m.exec(readSmallFile(dotGit) ?? "")?.[1];
 	if (pointer === undefined) return undefined;
 
 	const own = canonical(resolve(dirname(dotGit), pointer));
+	const shared = dirname(dirname(own));
 	if (basename(dirname(own)) !== "worktrees") return undefined;
+	if (!lstatSync(join(shared, "HEAD"), { throwIfNoEntry: false })?.isFile()) return undefined;
+	if (!lstatSync(join(shared, "objects"), { throwIfNoEntry: false })?.isDirectory()) return undefined;
+
+	const backlink = readSmallFile(join(own, "gitdir"))?.trim();
+	return backlink !== undefined && canonical(resolve(own, backlink)) === canonical(dotGit) ? own : undefined;
+}
+
+/** Reads a regular file of at most a few kilobytes. Anything else, such as a pipe that would block, reads as undefined. */
+function readSmallFile(path: string): string | undefined {
+	let descriptor: number;
 	try {
-		const namedBack = canonical(resolve(own, readFileSync(join(own, "gitdir"), "utf8").trim()));
-		return namedBack === canonical(dotGit) ? own : undefined;
+		descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
 	} catch {
 		return undefined;
+	}
+	try {
+		if (!fstatSync(descriptor).isFile()) return undefined;
+		const buffer = Buffer.alloc(4096);
+		return buffer.toString("utf8", 0, readSync(descriptor, buffer));
+	} finally {
+		closeSync(descriptor);
 	}
 }
 

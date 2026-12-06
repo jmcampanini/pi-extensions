@@ -27,6 +27,8 @@ describe("sandboxBlockHint", () => {
 		"curl: (7) Failed to connect to example.com:443 after 18 ms: Could not connect to server",
 		"npm error code EAI_AGAIN\nnpm error request to https://registry.npmjs.org/vitest failed",
 		"ssh: connect to host example.com port 22: Network is unreachable",
+		"curl: (7) Failed to connect to 93.184.215.14 port 80 after 0 ms: Couldn't connect to server",
+		"urllib.error.URLError: <urlopen error [Errno 8] nodename nor servname provided, or not known>",
 	])("points at the network for %j", (output) => {
 		expect(sandboxBlockHint(output, { network: false })).toBe(
 			`This looks like a sandbox block on the network. ${RETRY}`,

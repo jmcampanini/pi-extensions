@@ -83,10 +83,10 @@ describe("planBubblewrap", () => {
 				network: true,
 				write: ["/repo"],
 				readOnly: [
-					{ path: "/repo/.pi", kind: "folder" },
-					{ path: "/repo/.git/hooks", kind: "folder" },
-					{ path: "/repo/.git/config", kind: "file" },
-					{ path: "/repo/.git/config.worktree", kind: "file" },
+					{ path: "/repo/.pi", placeholder: "folder" },
+					{ path: "/repo/.git/hooks", placeholder: "folder" },
+					{ path: "/repo/.git/config", placeholder: "file" },
+					{ path: "/repo/.git/config.worktree", placeholder: "file" },
 				],
 			},
 			kinds({ "/repo": "folder", "/repo/.git": "folder", "/repo/.git/hooks": "folder", "/repo/.git/config": "file" }),
@@ -121,7 +121,7 @@ describe("planBubblewrap", () => {
 
 	it("skips a missing protected path whose folder is missing too", () => {
 		const plan = planBubblewrap(
-			{ ...POLICY, network: true, readOnly: [{ path: "/repo/.git/hooks", kind: "folder" }] },
+			{ ...POLICY, network: true, readOnly: [{ path: "/repo/.git/hooks", placeholder: "folder" }] },
 			kinds({ "/repo": "folder" }),
 		);
 
@@ -134,7 +134,7 @@ describe("planBubblewrap", () => {
 				...POLICY,
 				network: true,
 				denyRead: ["/repo/.git/config"],
-				readOnly: [{ path: "/repo/.git/config", kind: "file" }],
+				readOnly: [{ path: "/repo/.git/config", placeholder: "file" }],
 			},
 			kinds({ "/repo/.git": "folder", "/repo/.git/config": "file" }),
 		);
@@ -157,7 +157,7 @@ describe("planBubblewrap", () => {
 				network: true,
 				denyRead: ["/work"],
 				reopen: [{ path: "/work/repo", writable: true }],
-				readOnly: [{ path: "/work/repo/.pi", kind: "folder" }],
+				readOnly: [{ path: "/work/repo/.pi", placeholder: "folder" }],
 			},
 			kinds({ "/work": "folder", "/work/repo": "folder", "/work/repo/.pi": "folder" }),
 		);
@@ -180,23 +180,25 @@ describe("planBubblewrap", () => {
 		]);
 	});
 
-	it("binds the files the sandbox depends on read-only, last", () => {
-		const plan = planBubblewrap({ ...POLICY, network: true, write: ["/usr/bin"] }, kinds({}), [
-			"/usr/bin/bwrap",
-			"/state/filter.bpf",
-		]);
+	it("leaves a missing path alone when it has no placeholder, and keeps its exception writable when it exists", () => {
+		const records = { path: "/main/.git/worktrees", placeholder: "none" as const, except: "/main/.git/worktrees/mine" };
 
-		expect(plan.args).toEqual([
+		expect(
+			planBubblewrap({ ...POLICY, network: true, readOnly: [records] }, kinds({ "/main/.git": "folder" })).args,
+		).toEqual(BASE);
+		expect(
+			planBubblewrap(
+				{ ...POLICY, network: true, readOnly: [records] },
+				kinds({ "/main/.git": "folder", "/main/.git/worktrees": "folder" }),
+			).args,
+		).toEqual([
 			...BASE,
+			"--ro-bind",
+			"/main/.git/worktrees",
+			"/main/.git/worktrees",
 			"--bind-try",
-			"/usr/bin",
-			"/usr/bin",
-			"--ro-bind",
-			"/usr/bin/bwrap",
-			"/usr/bin/bwrap",
-			"--ro-bind",
-			"/state/filter.bpf",
-			"/state/filter.bpf",
+			"/main/.git/worktrees/mine",
+			"/main/.git/worktrees/mine",
 		]);
 	});
 });

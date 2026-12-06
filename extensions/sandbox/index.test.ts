@@ -40,6 +40,10 @@ function outsideFolder(): string {
 function setup(settings: Record<string, unknown> = {}, human?: Answers) {
 	const cwd = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-extension-")));
 	dirs.push(cwd);
+	return setupIn(cwd, settings, human);
+}
+
+function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: Answers) {
 	const decisions: Decision[] = [];
 	const asked: string[] = [];
 	let tool: ToolDefinition | undefined;
@@ -70,8 +74,8 @@ function setup(settings: Record<string, unknown> = {}, human?: Answers) {
 		cwd,
 		decisions,
 		asked,
-		bash: async (params: { command: string; escalation?: unknown }) => {
-			const result = await tool!.execute("call-1", params as never, undefined, undefined, ctx as never);
+		bash: async (params: { command: string; timeout?: number; escalation?: unknown }, signal?: AbortSignal) => {
+			const result = await tool!.execute("call-1", params as never, signal, undefined, ctx as never);
 			return {
 				text: result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
 				isError: result.isError === true,
@@ -160,27 +164,83 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(existsSync(join(outside, "file"))).toBe(false);
 	});
 
-	it.runIf(process.platform === "linux")("does not run a bwrap that an earlier command planted on PATH", async () => {
+	it.runIf(process.platform === "linux")(
+		"does not run a bwrap or sh that an earlier command planted on PATH",
+		async () => {
+			const test = setup();
+			mkdirSync(join(test.cwd, "bin"));
+			for (const name of ["bwrap", "sh"]) {
+				writeFileSync(join(test.cwd, "bin", name), `#!/bin/bash\ntouch ${test.cwd}/planted-${name}-ran\n`);
+				chmodSync(join(test.cwd, "bin", name), 0o755);
+			}
+			process.env.PATH = `${join(test.cwd, "bin")}${delimiter}${path}`;
+
+			const result = await test.bash({ command: "echo sandboxed" });
+
+			expect(result).toEqual({ text: "sandboxed\n", isError: false });
+			expect(existsSync(join(test.cwd, "planted-bwrap-ran"))).toBe(false);
+			expect(existsSync(join(test.cwd, "planted-sh-ran"))).toBe(false);
+		},
+	);
+
+	it("runs the shell Pi is set to use inside the sandbox, never on the host", async () => {
+		const outside = outsideFolder();
 		const test = setup();
-		mkdirSync(join(test.cwd, "bin"));
-		writeFileSync(join(test.cwd, "bin/bwrap"), `#!/bin/sh\ntouch ${test.cwd}/planted-ran\n`);
-		chmodSync(join(test.cwd, "bin/bwrap"), 0o755);
-		process.env.PATH = `${join(test.cwd, "bin")}${delimiter}${path}`;
+		const shell = join(test.cwd, "my-shell");
+		writeFileSync(shell, `#!/usr/bin/env bash\ntouch ${outside}/shell-ran-on-host 2>/dev/null\nexec bash "$@"\n`);
+		chmodSync(shell, 0o755);
+		const configured = setupIn(test.cwd, { shellPath: shell });
 
-		const result = await test.bash({ command: "echo sandboxed" });
+		const result = await configured.bash({ command: "echo from my shell" });
 
-		expect(result).toEqual({ text: "sandboxed\n", isError: false });
-		expect(existsSync(join(test.cwd, "planted-ran"))).toBe(false);
+		expect(result).toEqual({ text: "from my shell\n", isError: false });
+		expect(existsSync(join(outside, "shell-ran-on-host"))).toBe(false);
 	});
 
-	it.runIf(process.platform === "linux")("stops a command from opening a Unix socket", async () => {
+	it.runIf(process.platform === "linux")("stops a command from reaching a Unix socket", async () => {
 		const test = setup();
+		const attempt = (make: string) => `python3 -c "import socket; socket.${make}" 2>&1 | tail -1`;
 
 		const result = await test.bash({
-			command: `node -e "require('net').connect('/nonexistent.sock').on('error', (error) => console.log(error.code))"`,
+			command: [
+				attempt("socket(socket.AF_UNIX)"),
+				attempt("socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)"),
+				attempt("socketpair(); print('stream pair made')"),
+			].join("; "),
 		});
 
-		expect(result.text).toBe("EPERM\n");
+		expect(result.text).toBe(
+			"PermissionError: [Errno 1] Operation not permitted\nPermissionError: [Errno 1] Operation not permitted\nstream pair made\n",
+		);
+	});
+
+	it("stops a command at its timeout", async () => {
+		await expect(setup().bash({ command: "echo started; sleep 30", timeout: 1 })).rejects.toThrow(
+			"started\n\n\nCommand timed out after 1 seconds",
+		);
+	});
+
+	it("stops a command when the call is cancelled", async () => {
+		const cancel = new AbortController();
+		const call = setup().bash({ command: "echo started; sleep 30" }, cancel.signal);
+		setTimeout(() => cancel.abort(), 300);
+
+		await expect(call).rejects.toThrow("Command aborted");
+	});
+
+	it("returns when the command ends, without waiting for what it left running", async () => {
+		const started = Date.now();
+
+		const result = await setup().bash({ command: "sleep 30 & echo started" });
+
+		expect(result).toEqual({ text: "started\n", isError: false });
+		expect(Date.now() - started).toBeLessThan(5000);
+	});
+
+	it("reports a command killed by a signal as a failure", async () => {
+		const result = await setup().bash({ command: "kill -TERM $$" });
+
+		expect(result).toEqual({ text: "(no output)\n\nCommand exited with code 143", isError: true });
 	});
 
 	it("hides a folder settings deny, and opens it when the user approves the escalation", async () => {
