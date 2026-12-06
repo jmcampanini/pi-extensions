@@ -64,7 +64,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		description: `${described.description} ${SANDBOX_DESCRIPTION}`,
 		promptGuidelines: [
 			...(described.promptGuidelines ?? []),
-			"Any bash command may be sent without `escalation`: the sandbox blocks only what it must, and the error then says so. Add `escalation` when the command plainly needs the network or files outside the working directory, or after the sandbox blocked it.",
+			"Any bash command may be sent without `escalation`: the sandbox blocks only what it must, and the error then says so. Reading files outside the working directory needs no escalation. An `escalation` is never required before a first try. Sending one up front saves a failed try when the command plainly needs the network or writes outside the working directory and /tmp. Otherwise add it after the sandbox blocked the command.",
 		],
 		parameters,
 		async execute(toolCallId, { command, timeout, escalation }, signal, onUpdate, ctx) {
