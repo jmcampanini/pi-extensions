@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_SANDBOX_SETTINGS, readSandboxSettings, settingsFileProblem } from "./settings.ts";
+import { DEFAULT_SANDBOX_SETTINGS, readSandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
 
 describe("readSandboxSettings", () => {
 	it("returns the defaults when there is no sandbox section", () => {
@@ -16,6 +16,10 @@ describe("readSandboxSettings", () => {
 				{ id: "human", type: "human", onError: "deny", contextOnly: false },
 			],
 		});
+	});
+
+	it("takes the switch without changing anything else", () => {
+		expect(readSandboxSettings({ sandbox: { enabled: false } })).toEqual(DEFAULT_SANDBOX_SETTINGS);
 	});
 
 	it("keeps the default for each field the section leaves out", () => {
@@ -74,6 +78,7 @@ describe("readSandboxSettings", () => {
 		["a section that is not an object", { sandbox: "on" }, "sandbox must be an object"],
 		["a misspelled setting", { sandbox: { netwrok: true } }, "sandbox.netwrok is not a setting"],
 		["a mistyped setting", { sandbox: { network: "yes" } }, "sandbox.network must be true or false"],
+		["a switch that is not true or false", { sandbox: { enabled: "false" } }, "sandbox.enabled must be true or false"],
 		["an unknown stage type", { sandbox: { stages: [{ id: "a", type: "model" }] } }, "sandbox.stages[0].type must be"],
 		["a stage with no id", { sandbox: { stages: [{ type: "human" }] } }, "sandbox.stages[0].id must be"],
 		[
@@ -134,6 +139,23 @@ describe("readSandboxSettings", () => {
 		],
 	])("rejects %s", (_name, settings, message) => {
 		expect(() => readSandboxSettings(settings)).toThrow(message);
+	});
+});
+
+describe("sandboxEnabled", () => {
+	it("is off only when enabled is false", () => {
+		expect(sandboxEnabled({ sandbox: { enabled: false } })).toBe(false);
+	});
+
+	it.each([
+		["no sandbox section", {}],
+		["no enabled key", { sandbox: {} }],
+		["enabled true", { sandbox: { enabled: true } }],
+		["a misspelled key", { sandbox: { enabeld: false } }],
+		["a value of another kind", { sandbox: { enabled: "false" } }],
+		["a section that is not an object", { sandbox: false }],
+	])("is on with %s", (_name, settings) => {
+		expect(sandboxEnabled(settings)).toBe(true);
 	});
 });
 

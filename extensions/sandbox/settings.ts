@@ -47,7 +47,8 @@ export const DEFAULT_SANDBOX_SETTINGS: SandboxSettings = {
 export function readSandboxSettings(settings: Record<string, unknown>): SandboxSettings {
 	if (settings.sandbox === undefined) return DEFAULT_SANDBOX_SETTINGS;
 
-	const section = object(settings.sandbox, "sandbox", ["network", "write", "denyRead", "stages"]);
+	const section = object(settings.sandbox, "sandbox", ["enabled", "network", "write", "denyRead", "stages"]);
+	if (section.enabled !== undefined) boolean(section.enabled, "sandbox.enabled");
 	const stages =
 		section.stages === undefined
 			? DEFAULT_SANDBOX_SETTINGS.stages
@@ -64,6 +65,14 @@ export function readSandboxSettings(settings: Record<string, unknown>): SandboxS
 		denyRead: optional(section.denyRead, "sandbox.denyRead", strings) ?? DEFAULT_SANDBOX_SETTINGS.denyRead,
 		stages,
 	};
+}
+
+/**
+ * Whether the settings leave the sandbox on. Only `"enabled": false` switches it off, so a misspelled key or a
+ * value of another kind leaves it on, where `readSandboxSettings` reports it.
+ */
+export function sandboxEnabled(settings: Record<string, unknown>): boolean {
+	return !(isRecord(settings.sandbox) && settings.sandbox.enabled === false);
 }
 
 /**

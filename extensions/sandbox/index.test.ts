@@ -13,7 +13,7 @@ import { delimiter, join } from "node:path";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { findEngine } from "./engine/engine.ts";
-import sandboxExtension, { DECISION_ENTRY } from "./index.ts";
+import sandboxExtension, { DECISION_ENTRY, SWITCH_ENTRY } from "./index.ts";
 import type { Decision } from "./review/review.ts";
 
 type Answers = { select?: string | undefined; input?: string | undefined };
@@ -58,8 +58,11 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 	const asked: string[] = [];
 	const notified: string[] = [];
 	const trust = { project: true };
+	const switches: unknown[] = [];
+	const statuses: (string | undefined)[] = [];
 	let tool: ToolDefinition | undefined;
 	let started: ((event: unknown, ctx: unknown) => void) | undefined;
+	let sandboxCommand: ((args: string, ctx: unknown) => Promise<void>) | undefined;
 	sandboxExtension({
 		on: (event: string, handler: (event: unknown, ctx: unknown) => void) => {
 			if (event === "session_start") started = handler;
@@ -67,9 +70,13 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		registerTool: (definition: ToolDefinition) => {
 			tool = definition;
 		},
+		registerCommand: (name: string, options: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
+			if (name === "sandbox") sandboxCommand = options.handler;
+		},
 		getSettings: () => settings,
-		appendEntry: (type: string, data: Decision) => {
-			if (type === DECISION_ENTRY) decisions.push(data);
+		appendEntry: (type: string, data: unknown) => {
+			if (type === DECISION_ENTRY) decisions.push(data as Decision);
+			if (type === SWITCH_ENTRY) switches.push(data);
 		},
 	} as unknown as ExtensionAPI);
 
@@ -86,6 +93,9 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 				return human?.select;
 			},
 			input: async () => human?.input,
+			setStatus: (_key: string, text: string | undefined) => {
+				statuses.push(text);
+			},
 		},
 		sessionManager: { getSessionId: () => "session", getSessionFile: () => undefined },
 	};
@@ -96,7 +106,11 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		asked,
 		notified,
 		trust,
+		switches,
+		statuses,
+		tool: () => tool!,
 		start: () => started?.({ type: "session_start" }, ctx),
+		command: (args: string) => sandboxCommand!(args, ctx),
 		bash: async (params: { command: string; timeout?: number; escalation?: unknown }, signal?: AbortSignal) => {
 			const result = await tool!.execute("call-1", params as never, signal, undefined, ctx as never);
 			return {
@@ -117,7 +131,100 @@ const RULES = (rules: unknown[]) => ({
 	},
 });
 
+describe("the sandbox switch", () => {
+	const WRONG = { sandbox: { enabled: false, netwrok: true } };
+	const WRONG_TEXT =
+		"the sandbox settings are wrong: sandbox.netwrok is not a setting; the settings here are enabled, network, write, denyRead, stages. Fix the sandbox section of ~/.pi/agent/settings.json or the project's .pi/settings.json, then run /reload.";
+
+	it("makes bash Pi's own tool when the settings switch the sandbox off: no escalation, no review, no sandbox", async () => {
+		const outside = outsideFolder();
+		const test = setup({ sandbox: { enabled: false } }, {});
+
+		test.start();
+		const result = await test.bash({ command: `echo ran > ${outside}/ran.txt` });
+
+		expect(result.isError).toBe(false);
+		expect(existsSync(join(outside, "ran.txt"))).toBe(true);
+		expect(test.tool().description).not.toContain("sandbox");
+		expect(Object.keys((test.tool().parameters as { properties: object }).properties)).toEqual(["command", "timeout"]);
+		expect(test.decisions).toEqual([]);
+		expect(test.statuses).toEqual(["sandbox off"]);
+		expect(test.notified).toEqual([]);
+	});
+
+	it("applies no deny rule while the sandbox is off", async () => {
+		const settings = RULES([{ words: ["echo", "blocked"], outcome: "deny" }]);
+		const test = setup({ sandbox: { ...settings.sandbox, enabled: false } }, {});
+
+		test.start();
+
+		expect((await test.bash({ command: "echo blocked" })).text).toContain("blocked");
+	});
+
+	it("only warns about a wrong setting while the sandbox is off", async () => {
+		const test = setup(WRONG, {});
+
+		test.start();
+		const result = await test.bash({ command: "echo ran" });
+
+		expect(test.notified).toEqual([
+			`warning: The sandbox is off. Switched on, it would run nothing, because ${WRONG_TEXT}`,
+		]);
+		expect(result.text).toContain("ran");
+	});
+
+	it("says so when it is switched on over wrong settings, and runs nothing", async () => {
+		const test = setup(WRONG, {});
+		test.start();
+
+		await test.command("on");
+
+		expect(test.notified[1]).toBe(`error: The sandbox is on. Nothing runs, because ${WRONG_TEXT}`);
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(`Nothing runs, because ${WRONG_TEXT}`);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it.each([
+		["misspelled", { sandbox: { enabeld: false } }, "sandbox.enabeld is not a setting"],
+		["not true or false", { sandbox: { enabled: "false" } }, "sandbox.enabled must be true or false"],
+	])("stays on and runs nothing when the switch is %s", async (_name, settings, problem) => {
+		const test = setup(settings, {});
+
+		test.start();
+
+		expect(test.statuses).toEqual([]);
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it("reports the state for /sandbox alone, and changes nothing for a word it does not know or the state it is in", async () => {
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("");
+		await test.command("maybe");
+		await test.command(" on ");
+
+		expect(test.notified).toEqual([
+			"info: The sandbox is on. /sandbox off switches it.",
+			"warning: /sandbox takes on or off. Alone, it shows whether the sandbox is on.",
+			"info: The sandbox is already on.",
+		]);
+		expect(test.switches).toEqual([]);
+		expect(test.statuses).toEqual([]);
+	});
+});
+
 describe.runIf(noSandbox)("bash without a sandbox", () => {
+	it("runs commands once the user switches the sandbox off", async () => {
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("off");
+
+		expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
+	});
+
 	it("runs nothing and says why", async () => {
 		const test = setup();
 
@@ -403,7 +510,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 	it("runs nothing when the sandbox settings are wrong, and says which one and how to fix it", async () => {
 		const test = setup({ sandbox: { netwrok: true } }, {});
 		const problem =
-			"Nothing runs, because the sandbox settings are wrong: sandbox.netwrok is not a setting; the settings here are network, write, denyRead, stages. Fix the sandbox section of ~/.pi/agent/settings.json or the project's .pi/settings.json, then run /reload.";
+			"Nothing runs, because the sandbox settings are wrong: sandbox.netwrok is not a setting; the settings here are enabled, network, write, denyRead, stages. Fix the sandbox section of ~/.pi/agent/settings.json or the project's .pi/settings.json, then run /reload.";
 
 		test.start();
 		expect(test.notified).toEqual([`error: ${problem}`]);
@@ -443,6 +550,30 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(test.asked).toEqual([]);
 		},
 	);
+
+	it("switches off and back on with /sandbox, for this session, and records each switch", async () => {
+		const outside = outsideFolder();
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("off");
+		const off = await test.bash({ command: `echo ran > ${outside}/off.txt` });
+		await test.command("on");
+		const on = await test.bash({ command: `echo ran > ${outside}/on.txt` });
+
+		expect(off.isError).toBe(false);
+		expect(existsSync(join(outside, "off.txt"))).toBe(true);
+		expect(on.isError).toBe(true);
+		expect(existsSync(join(outside, "on.txt"))).toBe(false);
+		expect(test.notified).toEqual([
+			"warning: The sandbox is off until you run /sandbox on or Pi loads its extensions again. bash commands run with your full access, and nothing is reviewed.",
+			"info: The sandbox is on.",
+		]);
+		expect(test.statuses).toEqual(["sandbox off", undefined]);
+		expect(test.switches).toEqual([{ on: false }, { on: true }]);
+		expect(test.decisions.map((decision) => decision.decision)).toEqual(["approve"]);
+		expect(test.tool().description).toContain("Commands run inside a sandbox.");
+	});
 
 	it("refuses a write grant inside a path that stays read-only, before anyone is asked", async () => {
 		const test = setup({}, { select: "Approve" });

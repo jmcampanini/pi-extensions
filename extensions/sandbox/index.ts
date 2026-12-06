@@ -5,7 +5,9 @@ import { join } from "node:path";
 import {
 	CONFIG_DIR_NAME,
 	createBashToolDefinition,
+	defineTool,
 	type ExtensionAPI,
+	type ExtensionContext,
 	getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
@@ -14,11 +16,14 @@ import { sandboxBlockHint } from "./hint.ts";
 import { absolutePath, isInside, type ProtectedPath, resolvePolicy } from "./engine/policy.ts";
 import { type Escalation, PIPELINE, review } from "./review/review.ts";
 import { run } from "./engine/run.ts";
-import { readSandboxSettings, settingsFileProblem } from "./settings.ts";
+import { readSandboxSettings, type SandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
 import { buildStages, type Prompter } from "./review/stages.ts";
 
 /** Custom session entry that records each decision with the context the stages left. */
 export const DECISION_ENTRY = "sandbox-decision";
+
+/** Custom session entry that records each time the user switches the sandbox on or off with /sandbox. */
+export const SWITCH_ENTRY = "sandbox-switch";
 
 const ON_MACOS = process.platform === "darwin";
 
@@ -66,41 +71,44 @@ const parameters = Type.Object({
 });
 
 export default function sandboxExtension(pi: ExtensionAPI) {
-	const described = createBashToolDefinition(process.cwd());
+	const piBash = createBashToolDefinition(process.cwd());
 	let engine: Engine | { problem: string } | undefined;
 
 	// Pi loads its settings files once for each time it loads this extension, so what was wrong with a file then
 	// stays wrong until the next /reload, even after the file is fixed on disk.
 	let files: { problem: string | undefined } | undefined;
-	const settingsFor = (ctx: { cwd: string; isProjectTrusted(): boolean }) => {
+	const settingsFor = (ctx: { cwd: string; isProjectTrusted(): boolean }): SandboxSettings | { problem: string } => {
 		files ??= { problem: settingsFileProblem(settingsFiles(ctx)) };
-		if (files.problem !== undefined)
-			throw new Error(`Nothing runs, because ${files.problem}. Fix the file, then run /reload.`);
-		return readSettings(pi);
+		if (files.problem !== undefined) return { problem: `${files.problem}. Fix the file, then run /reload.` };
+		try {
+			return readSandboxSettings(pi.getSettings() as Record<string, unknown>);
+		} catch (error) {
+			const wrong = error instanceof Error ? error.message : String(error);
+			return {
+				problem: `the sandbox settings are wrong: ${wrong}. Fix the sandbox section of ~/.pi/agent/settings.json or the project's .pi/settings.json, then run /reload.`,
+			};
+		}
 	};
 
-	pi.on("session_start", (_event, ctx) => {
-		try {
-			settingsFor(ctx);
-		} catch (error) {
-			if (ctx.hasUI) ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
-		}
-	});
-
-	pi.registerTool({
-		...described,
-		description: `${described.description} ${SANDBOX_DESCRIPTION}`,
+	const sandboxedBash = defineTool({
+		...piBash,
+		description: `${piBash.description} ${SANDBOX_DESCRIPTION}`,
 		promptGuidelines: [
-			...(described.promptGuidelines ?? []),
+			...(piBash.promptGuidelines ?? []),
 			"Any bash command may be sent without `escalation`: the sandbox blocks only what it must, and the error then says so. Reading files outside the working directory needs no escalation. An `escalation` is never required before a first try. Sending one up front saves a failed try when the command plainly needs the network or writes outside the working directory and /tmp. Otherwise add it after the sandbox blocked the command.",
 		],
 		parameters,
 		async execute(toolCallId, { command, timeout, escalation }, signal, onUpdate, ctx) {
 			const settings = settingsFor(ctx);
+			if ("problem" in settings) throw new Error(`Nothing runs, because ${settings.problem}`);
 			const where = { cwd: ctx.cwd, home: homedir() };
 			const byDefault = resolvePolicy(settings, "sandbox", where);
 			engine ??= findEngine(byDefault.write);
-			if ("problem" in engine) throw new Error(`Nothing runs, because the sandbox cannot start. ${engine.problem}`);
+			if ("problem" in engine) {
+				throw new Error(
+					`Nothing runs, because the sandbox cannot start. ${engine.problem} The user can run commands without it with /sandbox off.`,
+				);
+			}
 
 			const asked = escalation === undefined ? null : resolveEscalation(escalation, where);
 			if (asked !== null && asked.access !== "full") {
@@ -126,21 +134,16 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				);
 			}
 
-			const { shellPath, shellCommandPrefix } = pi.getSettings();
-			const prefix = shellCommandPrefix === undefined ? {} : { commandPrefix: shellCommandPrefix };
 			const call = { command, ...(timeout === undefined ? {} : { timeout }) };
 			if (decision.access === "full") {
-				const unsandboxed = createBashToolDefinition(ctx.cwd, {
-					...prefix,
-					...(shellPath === undefined ? {} : { shellPath }),
-				});
-				return unsandboxed.execute(toolCallId, call, signal, onUpdate, ctx);
+				return bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, call, signal, onUpdate, ctx);
 			}
 
+			const { shellPath, shellCommandPrefix } = pi.getSettings();
 			const policy = resolvePolicy(settings, decision.access, where);
 			const sandbox = engine;
 			const sandboxed = createBashToolDefinition(ctx.cwd, {
-				...prefix,
+				...(shellCommandPrefix === undefined ? {} : { commandPrefix: shellCommandPrefix }),
 				operations: {
 					exec: async (prefixedCommand, cwd, options) => {
 						const launch = sandbox.launch(prefixedCommand, policy, shellPath);
@@ -157,6 +160,75 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			const hint = result.isError ? sandboxBlockHint(textOf(result.content), policy) : undefined;
 			return hint === undefined ? result : { ...result, content: [...result.content, { type: "text", text: hint }] };
 		},
+	});
+
+	pi.registerTool(sandboxedBash);
+
+	// While the sandbox is off, `bash` is Pi's own tool again: no sandbox, no `escalation`, and no review.
+	const plainBash = defineTool({
+		...piBash,
+		execute: (toolCallId, params, signal, onUpdate, ctx) =>
+			bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, params, signal, onUpdate, ctx),
+	});
+
+	let on = true;
+	const use = (next: boolean, ctx: ExtensionContext): void => {
+		on = next;
+		pi.registerTool(on ? sandboxedBash : plainBash);
+		ctx.ui.setStatus("sandbox", on ? undefined : "sandbox off");
+	};
+
+	pi.on("session_start", (_event, ctx) => {
+		if (!sandboxEnabled(pi.getSettings() as Record<string, unknown>)) use(false, ctx);
+
+		const settings = settingsFor(ctx);
+		if (!("problem" in settings) || !ctx.hasUI) return;
+		if (on) ctx.ui.notify(`Nothing runs, because ${settings.problem}`, "error");
+		else ctx.ui.notify(`The sandbox is off. Switched on, it would run nothing, because ${settings.problem}`, "warning");
+	});
+
+	const announce = (ctx: ExtensionContext): void => {
+		if (!on) {
+			ctx.ui.notify(
+				"The sandbox is off until you run /sandbox on or Pi loads its extensions again. bash commands run with your full access, and nothing is reviewed.",
+				"warning",
+			);
+			return;
+		}
+		const settings = settingsFor(ctx);
+		if ("problem" in settings) ctx.ui.notify(`The sandbox is on. Nothing runs, because ${settings.problem}`, "error");
+		else ctx.ui.notify("The sandbox is on.", "info");
+	};
+
+	pi.registerCommand("sandbox", {
+		description: "Switch the sandbox for bash commands on or off for this session",
+		getArgumentCompletions: (prefix) => {
+			const words = ["on", "off"].filter((word) => word.startsWith(prefix));
+			return words.length > 0 ? words.map((word) => ({ value: word, label: word })) : null;
+		},
+		handler: async (args, ctx) => {
+			const word = args.trim();
+			if (word === "") {
+				ctx.ui.notify(`The sandbox is ${on ? "on" : "off"}. /sandbox ${on ? "off" : "on"} switches it.`, "info");
+			} else if (word !== "on" && word !== "off") {
+				ctx.ui.notify("/sandbox takes on or off. Alone, it shows whether the sandbox is on.", "warning");
+			} else if ((word === "on") === on) {
+				ctx.ui.notify(`The sandbox is already ${word}.`, "info");
+			} else {
+				use(word === "on", ctx);
+				pi.appendEntry(SWITCH_ENTRY, { on });
+				announce(ctx);
+			}
+		},
+	});
+}
+
+/** Pi's own bash tool for this folder, with the shell and the command prefix from the user's settings. */
+function bashWithoutSandbox(pi: ExtensionAPI, cwd: string) {
+	const { shellPath, shellCommandPrefix } = pi.getSettings();
+	return createBashToolDefinition(cwd, {
+		...(shellCommandPrefix === undefined ? {} : { commandPrefix: shellCommandPrefix }),
+		...(shellPath === undefined ? {} : { shellPath }),
 	});
 }
 
@@ -198,18 +270,6 @@ function writeGrantProblem(paths: readonly string[], readOnly: readonly Protecte
 function settingsFiles(ctx: { cwd: string; isProjectTrusted(): boolean }): string[] {
 	const global = join(getAgentDir(), "settings.json");
 	return ctx.isProjectTrusted() ? [global, join(ctx.cwd, CONFIG_DIR_NAME, "settings.json")] : [global];
-}
-
-function readSettings(pi: ExtensionAPI) {
-	try {
-		return readSandboxSettings(pi.getSettings() as Record<string, unknown>);
-	} catch (error) {
-		const problem = error instanceof Error ? error.message : String(error);
-		throw new Error(
-			`Nothing runs, because the sandbox settings are wrong: ${problem}. Fix the sandbox section of ~/.pi/agent/settings.json or the project's .pi/settings.json, then run /reload.`,
-			{ cause: error },
-		);
-	}
 }
 
 function textOf(content: readonly { type: string; text?: string }[]): string {

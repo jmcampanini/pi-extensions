@@ -46,6 +46,7 @@ Under a `sandbox` key in `~/.pi/agent/settings.json` or `.pi/settings.json`. A f
 ```json
 {
   "sandbox": {
+    "enabled": true,
     "network": false,
     "write": [".", "/tmp"],
     "denyRead": ["~/.ssh", "~/.aws", "~/.gnupg"],
@@ -57,6 +58,7 @@ Under a `sandbox` key in `~/.pi/agent/settings.json` or `.pi/settings.json`. A f
 }
 ```
 
+- `enabled` switches the whole extension on or off. See [Switching it off](#switching-it-off).
 - `network` lets every sandboxed command reach the network.
 - `write` lists the paths a sandboxed command can write to. Everything else is read-only.
 - `denyRead` lists the paths a sandboxed command cannot read.
@@ -67,6 +69,18 @@ A list you set replaces the default list, so repeat the defaults you want to kee
 Every stage entry also accepts `onError` (`"deny"` or `"pass"`, default `"deny"`), which says what a stage that throws counts as, and `contextOnly` (default `false`), which records the stage's approve or deny as context and lets the review continue.
 
 A setting that is present and wrong, including a misspelled key, stops every `bash` call with a message naming it, and the same message appears when a session starts. Nothing is dropped silently, because a dropped deny rule or a rule that falls back to `"full"` changes what runs without a sandbox. A settings file Pi could not load counts as wrong as well. Pi skips the whole file with one warning at startup when the file is not valid JSON or sits in a folder Pi cannot write its lock to, so the extension stops `bash` until the file is fixed and loaded again. The project's file is checked only when you trust the project, since Pi reads it only then. Pi reads settings when a session starts, so run `/reload` after a fix.
+
+
+## Switching it off
+
+Two switches turn the sandbox off without removing the extension.
+
+- `"enabled": false` in the settings keeps it off from the start of every session.
+- `/sandbox off` turns it off for the session you are in, and `/sandbox on` turns it back on. `/sandbox` alone says which it is. The command changes no settings file, so the sandbox returns to what the settings say when Pi loads its extensions again, which a restart, `/reload`, `/new`, and `/resume` all do.
+
+While it is off, `bash` is Pi's own tool again. Commands run with your full access, the tool takes no `escalation`, no stage reviews anything, and deny rules do not apply. The footer shows `sandbox off`. Only you can switch it, since the model has no tool for it and cannot type a command. Each `/sandbox` switch is saved in the session file as a `sandbox-switch` entry.
+
+A wrong setting elsewhere in the section only raises a warning while the sandbox is off, and stops `bash` again once it is on. Only `"enabled": false` counts as off, so a misspelled key or a value such as `"false"` leaves the sandbox on and is reported like any other wrong setting. A trusted project's `.pi/settings.json` can switch the sandbox off, as it can change every other setting here.
 
 
 ## Stages
@@ -139,7 +153,7 @@ Each decision is also saved in the session file as a `sandbox-decision` entry, w
 
 - Deny rules are best effort. A command hidden behind `bash -c`, `env`, `xargs`, or a script file is not matched. The sandbox is what holds then.
 - The block hint is a guess from the program's own error text. Neither sandbox reports a denial to the extension, so the hint can miss a block and can blame the sandbox for an ordinary permission error. It is added only when the command exits with an error, so a blocked command whose output is piped into `head` or `tail` gets none.
-- When the sandbox cannot start, every `bash` call fails with the cause. Bubblewrap needs unprivileged user namespaces, which some distributions turn off.
+- When the sandbox cannot start, every `bash` call fails with the cause. Bubblewrap needs unprivileged user namespaces, which some distributions turn off. `/sandbox off` or `"enabled": false` lets commands run without it.
 - On Linux a `denyRead` folder appears as an empty folder that cannot be listed, and a `denyRead` file reads as empty. A `write` path that does not exist is skipped.
 - A helper in an approved line gets that line's access.
 - Pi does not tell an extension which settings files it loaded, so the extension looks at the files itself, a moment after Pi did. A file that changed in that moment, or one Pi skipped because another program held its lock, goes unnoticed, and Pi's startup warning is then the only sign.
