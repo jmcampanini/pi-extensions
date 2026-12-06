@@ -94,7 +94,7 @@ describe("resolvePolicy", () => {
 			{ path: join(cwd, ".git/hooks"), placeholder: "folder" },
 			{ path: join(cwd, ".git/config"), placeholder: "file" },
 			{ path: join(cwd, ".git/config.worktree"), placeholder: "file" },
-			{ path: join(cwd, ".git/worktrees"), placeholder: "none" },
+			{ path: join(cwd, ".git/worktrees"), placeholder: "folder" },
 		]);
 	});
 
@@ -127,7 +127,7 @@ describe("resolvePolicy", () => {
 				{ path: join(shared, "hooks"), placeholder: "folder" },
 				{ path: join(shared, "config"), placeholder: "file" },
 				{ path: join(shared, "config.worktree"), placeholder: "file" },
-				{ path: join(shared, "worktrees"), placeholder: "none", except: own },
+				{ path: join(shared, "worktrees"), placeholder: "folder", except: own },
 				{ path: join(own, "config.worktree"), placeholder: "file" },
 			]);
 		});

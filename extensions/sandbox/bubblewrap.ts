@@ -18,10 +18,10 @@ export function planBubblewrap(policy: SandboxPolicy, kindOf: (path: string) => 
 	const leftovers: BubblewrapPlan["leftovers"] = [];
 	if (!policy.network) args.push("--unshare-net");
 
-	const protect = ({ path, placeholder, except }: ProtectedPath): void => {
+	const protect = ({ path, placeholder, except }: ProtectedPath, exceptWritable: boolean): void => {
 		if (kindOf(path) !== "missing") {
 			args.push("--ro-bind", path, path);
-			if (except !== undefined) args.push("--bind-try", except, except);
+			if (except !== undefined) args.push(exceptWritable ? "--bind-try" : "--ro-bind-try", except, except);
 		} else if (placeholder !== "none" && kindOf(dirname(path)) === "folder") {
 			// Something empty and read-only in its place, so the command cannot create the path either.
 			args.push(
@@ -32,7 +32,7 @@ export function planBubblewrap(policy: SandboxPolicy, kindOf: (path: string) => 
 	};
 
 	for (const path of policy.write) args.push("--bind-try", path, path);
-	policy.readOnly.forEach(protect);
+	for (const kept of policy.readOnly) protect(kept, true);
 
 	for (const path of policy.denyRead) {
 		const kind = kindOf(path);
@@ -45,9 +45,10 @@ export function planBubblewrap(policy: SandboxPolicy, kindOf: (path: string) => 
 	for (const { path, writable } of policy.reopen) args.push(writable ? "--bind-try" : "--ro-bind-try", path, path);
 
 	// A reopened folder brings its host contents back, protected paths included.
-	policy.readOnly
-		.filter((kept) => policy.reopen.some((reopened) => isInside(kept.path, reopened.path)))
-		.forEach(protect);
+	for (const kept of policy.readOnly) {
+		const reopened = policy.reopen.find((candidate) => isInside(kept.path, candidate.path));
+		if (reopened !== undefined) protect(kept, reopened.writable);
+	}
 
 	return { args, leftovers };
 }

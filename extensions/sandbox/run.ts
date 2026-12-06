@@ -8,7 +8,7 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 const QUIET_AFTER_EXIT_MS = 100;
 
 const running = new Set<number>();
-process.once("exit", () => running.forEach(killGroup));
+const killRunning = (): void => running.forEach(killGroup);
 
 /**
  * Starts a launch and reports its output and exit the way Pi's bash tool expects from its `exec` operation:
@@ -24,6 +24,9 @@ export async function run(
 	if (timeout !== undefined && !(Number.isFinite(timeout) && timeout > 0)) {
 		throw new Error("Invalid timeout: must be a finite number of seconds");
 	}
+	if (timeout !== undefined && timeout * 1000 > MAX_TIMEOUT_MS) {
+		throw new Error(`Invalid timeout: maximum is ${MAX_TIMEOUT_MS / 1000} seconds`);
+	}
 	if (signal?.aborted) throw new Error("aborted");
 
 	return await new Promise((resolve, reject) => {
@@ -38,7 +41,10 @@ export async function run(
 			if (pipe && "end" in pipe) pipe.on("error", () => {}).end(input);
 		});
 		const pid = child.pid;
-		if (pid !== undefined) running.add(pid);
+		if (pid !== undefined) {
+			if (running.size === 0) process.once("exit", killRunning);
+			running.add(pid);
+		}
 
 		let timedOut = false;
 		let exit: { exitCode: number } | undefined;
@@ -46,22 +52,20 @@ export async function run(
 		const stop = (): void => {
 			if (pid !== undefined) killGroup(pid);
 		};
+		// A program that already ended keeps its result: the deadline then only cuts off what it left writing.
 		const deadline =
 			timeout === undefined
 				? undefined
-				: setTimeout(
-						() => {
-							timedOut = true;
-							stop();
-						},
-						Math.min(timeout * 1000, MAX_TIMEOUT_MS),
-					);
+				: setTimeout(() => {
+						timedOut = exit === undefined;
+						stop();
+					}, timeout * 1000);
 
 		const finish = (error?: Error): void => {
 			clearTimeout(deadline);
 			clearTimeout(quiet);
 			signal?.removeEventListener("abort", stop);
-			if (pid !== undefined) running.delete(pid);
+			if (pid !== undefined && running.delete(pid) && running.size === 0) process.removeListener("exit", killRunning);
 			child.removeAllListeners();
 			child.stdout?.destroy();
 			child.stderr?.destroy();
@@ -93,9 +97,22 @@ export async function run(
 }
 
 function killGroup(pid: number): void {
+	if (process.platform === "darwin") {
+		// macOS signals a group one member at a time, so a shell could start its next command when the
+		// current one dies. Stopping the group first narrows that gap, as Pi's own bash tool does.
+		try {
+			process.kill(-pid, "SIGSTOP");
+		} catch {
+			// The kill below still runs.
+		}
+	}
 	try {
 		process.kill(-pid, "SIGKILL");
 	} catch {
-		// Already gone.
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {
+			// Already gone.
+		}
 	}
 }

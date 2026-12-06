@@ -57,21 +57,20 @@ describe("seatbeltProfile", () => {
 		);
 	});
 
-	it("keeps a protected folder's exception writable, and what is protected inside the exception read-only", () => {
+	it("leaves a protected folder's exception out of the denial, without allowing anything there", () => {
 		const profile = seatbeltProfile({
 			network: true,
 			write: ["/main/.git"],
 			denyRead: [],
 			reopen: [],
 			readOnly: [
-				{ path: "/main/.git/worktrees", placeholder: "none", except: "/main/.git/worktrees/mine" },
+				{ path: "/main/.git/worktrees", placeholder: "folder", except: "/main/.git/worktrees/mine" },
 				{ path: "/main/.git/worktrees/mine/config.worktree", placeholder: "file" },
 			],
 		});
 
-		expect(profile.split("\n").slice(-3)).toEqual([
-			'(deny file-write* (subpath "/main/.git/worktrees"))',
-			'(allow file-write* (subpath "/main/.git/worktrees/mine"))',
+		expect(profile.split("\n").slice(-2)).toEqual([
+			'(deny file-write* (require-all (subpath "/main/.git/worktrees") (require-not (subpath "/main/.git/worktrees/mine"))))',
 			'(deny file-write* (subpath "/main/.git/worktrees/mine/config.worktree"))',
 		]);
 	});

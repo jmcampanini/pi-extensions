@@ -187,13 +187,16 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		const outside = outsideFolder();
 		const test = setup();
 		const shell = join(test.cwd, "my-shell");
-		writeFileSync(shell, `#!/usr/bin/env bash\ntouch ${outside}/shell-ran-on-host 2>/dev/null\nexec bash "$@"\n`);
+		writeFileSync(
+			shell,
+			`#!/usr/bin/env bash\ntouch ${outside}/shell-ran-on-host 2>/dev/null\nSHELL_USED=mine exec bash "$@"\n`,
+		);
 		chmodSync(shell, 0o755);
 		const configured = setupIn(test.cwd, { shellPath: shell });
 
-		const result = await configured.bash({ command: "echo from my shell" });
+		const result = await configured.bash({ command: "echo from $SHELL_USED" });
 
-		expect(result).toEqual({ text: "from my shell\n", isError: false });
+		expect(result).toEqual({ text: "from mine\n", isError: false });
 		expect(existsSync(join(outside, "shell-ran-on-host"))).toBe(false);
 	});
 
@@ -205,13 +208,13 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			command: [
 				attempt("socket(socket.AF_UNIX)"),
 				attempt("socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)"),
+				attempt("socketpair(socket.AF_UNIX, socket.SOCK_RAW)"),
 				attempt("socketpair(); print('stream pair made')"),
 			].join("; "),
 		});
 
-		expect(result.text).toBe(
-			"PermissionError: [Errno 1] Operation not permitted\nPermissionError: [Errno 1] Operation not permitted\nstream pair made\n",
-		);
+		const refused = "PermissionError: [Errno 1] Operation not permitted\n";
+		expect(result.text).toBe(`${refused}${refused}${refused}stream pair made\n`);
 	});
 
 	it("stops a command at its timeout", async () => {
@@ -236,6 +239,38 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(result).toEqual({ text: "started\n", isError: false });
 		expect(Date.now() - started).toBeLessThan(5000);
 	});
+
+	it("keeps the result of a command that ended, when what it left running writes until the timeout", async () => {
+		const result = await setup().bash({
+			command: "(while true; do echo tick; sleep 0.05; done) & echo done",
+			timeout: 2,
+		});
+
+		expect(result.isError).toBe(false);
+		expect(result.text).toContain("done\n");
+	});
+
+	it("refuses a timeout longer than a timer can hold, before running anything", async () => {
+		const test = setup();
+
+		await expect(test.bash({ command: "echo ran > ran.txt", timeout: 2_147_484 })).rejects.toThrow(
+			"Invalid timeout: maximum is",
+		);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it.runIf(process.platform === "linux")(
+		"keeps a command from a main checkout out of the records of worktrees, even the first",
+		async () => {
+			const test = setup();
+			mkdirSync(join(test.cwd, ".git"));
+
+			const result = await test.bash({ command: "mkdir -p .git/worktrees/new" });
+
+			expect(result.isError).toBe(true);
+			expect(existsSync(join(test.cwd, ".git/worktrees"))).toBe(false);
+		},
+	);
 
 	it("reports a command killed by a signal as a failure", async () => {
 		const result = await setup().bash({ command: "kill -TERM $$" });

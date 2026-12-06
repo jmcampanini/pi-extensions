@@ -1,5 +1,6 @@
 const AF_UNIX = 1;
-const SOCK_DGRAM = 2;
+const SOCK_STREAM = 1;
+const SOCK_SEQPACKET = 5;
 const SOCKET_TYPE_BITS = 0xf;
 const EPERM = 1;
 const ENOSYS = 38;
@@ -35,9 +36,10 @@ type Step = { label?: string; code: number; value: number; yes?: string; no?: st
  * when this architecture has none. A read-only mount does not stop a connection to a socket file, and services
  * that listen on one, such as the user's systemd and D-Bus, would run commands outside the sandbox.
  *
- * `socket` may not open a Unix socket, and `socketpair` may not make a datagram pair, because a datagram
- * socket can be pointed at a socket file after it is made. Stream pairs, which programs use to talk to their
- * own children, stay. io_uring is refused, because it can open a socket without either call.
+ * `socket` may not open a Unix socket. `socketpair` may make only the connected kinds, stream and seqpacket,
+ * which programs use to talk to their own children: a datagram socket, which is also what a raw one becomes,
+ * can be pointed at a socket file after it is made. io_uring is refused, because it can open a socket
+ * without either call.
  */
 export function unixSocketFilter(arch: NodeJS.Architecture): Buffer | undefined {
 	const target = ARCHITECTURES[arch];
@@ -60,7 +62,8 @@ export function unixSocketFilter(arch: NodeJS.Architecture): Buffer | undefined 
 		{ code: IF_EQUAL, value: AF_UNIX, yes: "next", no: "allow" },
 		{ code: LOAD, value: SECOND_ARGUMENT },
 		{ code: AND, value: SOCKET_TYPE_BITS },
-		{ code: IF_EQUAL, value: SOCK_DGRAM, yes: "refuse", no: "allow" },
+		{ code: IF_EQUAL, value: SOCK_STREAM, yes: "allow", no: "next" },
+		{ code: IF_EQUAL, value: SOCK_SEQPACKET, yes: "allow", no: "next" },
 		{ label: "refuse", code: RETURN, value: FAIL_WITH | EPERM },
 		{ label: "allow", code: RETURN, value: ALLOW },
 	]);

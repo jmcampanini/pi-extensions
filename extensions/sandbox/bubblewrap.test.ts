@@ -180,23 +180,57 @@ describe("planBubblewrap", () => {
 		]);
 	});
 
-	it("leaves a missing path alone when it has no placeholder, and keeps its exception writable when it exists", () => {
-		const records = { path: "/main/.git/worktrees", placeholder: "none" as const, except: "/main/.git/worktrees/mine" };
+	it("leaves a missing path alone when it has no placeholder", () => {
+		const launcher = { path: "/usr/bin/bwrap", placeholder: "none" as const };
 
 		expect(
-			planBubblewrap({ ...POLICY, network: true, readOnly: [records] }, kinds({ "/main/.git": "folder" })).args,
+			planBubblewrap({ ...POLICY, network: true, readOnly: [launcher] }, kinds({ "/usr/bin": "folder" })).args,
 		).toEqual(BASE);
-		expect(
-			planBubblewrap(
-				{ ...POLICY, network: true, readOnly: [records] },
-				kinds({ "/main/.git": "folder", "/main/.git/worktrees": "folder" }),
-			).args,
-		).toEqual([
+	});
+
+	it("keeps a protected folder's exception writable", () => {
+		const records = {
+			path: "/main/.git/worktrees",
+			placeholder: "folder" as const,
+			except: "/main/.git/worktrees/mine",
+		};
+
+		const plan = planBubblewrap(
+			{ ...POLICY, network: true, readOnly: [records] },
+			kinds({ "/main/.git/worktrees": "folder" }),
+		);
+
+		expect(plan.args).toEqual([
 			...BASE,
 			"--ro-bind",
 			"/main/.git/worktrees",
 			"/main/.git/worktrees",
 			"--bind-try",
+			"/main/.git/worktrees/mine",
+			"/main/.git/worktrees/mine",
+		]);
+	});
+
+	it("brings the exception back read-only when a read-only grant reopened the folder above it", () => {
+		const plan = planBubblewrap(
+			{
+				...POLICY,
+				network: true,
+				denyRead: ["/main"],
+				reopen: [{ path: "/main/.git", writable: false }],
+				readOnly: [{ path: "/main/.git/worktrees", placeholder: "folder", except: "/main/.git/worktrees/mine" }],
+			},
+			kinds({ "/main": "folder", "/main/.git/worktrees": "folder" }),
+		);
+
+		expect(plan.args.slice(-9)).toEqual([
+			"--ro-bind-try",
+			"/main/.git",
+			"/main/.git",
+			"--ro-bind",
+			"/main/.git/worktrees",
+			"/main/.git/worktrees",
+			"--ro-bind-try",
 			"/main/.git/worktrees/mine",
 			"/main/.git/worktrees/mine",
 		]);

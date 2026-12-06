@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { getShellConfig } from "@earendil-works/pi-coding-agent";
 import { type PathKind, planBubblewrap } from "./bubblewrap.ts";
 import { isInside, type SandboxPolicy } from "./policy.ts";
 import { unixSocketFilter } from "./seccomp.ts";
@@ -99,9 +98,9 @@ export function findEngine(
 	};
 }
 
+/** Pi's own choice of shell, made without running anything on the host: a bare `bash` is looked up inside the sandbox. */
 function inShell(command: string, shellPath: string | undefined): string[] {
-	const { shell, args } = getShellConfig(shellPath);
-	return [shell, ...args, command];
+	return [shellPath ?? (kindOf("/bin/bash") === "file" ? "/bin/bash" : "bash"), "-c", command];
 }
 
 function findOnPath(name: string, writable: readonly string[]): string | undefined {

@@ -9,7 +9,7 @@ export interface ProtectedPath {
 	path: string;
 	/** What to put in its place when it does not exist, so it cannot be created. "none" leaves a missing path alone. */
 	placeholder: "file" | "folder" | "none";
-	/** A path inside it that stays writable. */
+	/** A path inside it that this protection leaves as it was. */
 	except?: string;
 }
 
@@ -96,7 +96,7 @@ function protectedIn(shared: string, own?: string): ProtectedPath[] {
 		{ path: join(shared, "hooks"), placeholder: "folder" },
 		{ path: join(shared, "config"), placeholder: "file" },
 		{ path: join(shared, "config.worktree"), placeholder: "file" },
-		{ path: join(shared, "worktrees"), placeholder: "none", ...(own === undefined ? {} : { except: own }) },
+		{ path: join(shared, "worktrees"), placeholder: "folder", ...(own === undefined ? {} : { except: own }) },
 		...(own === undefined ? [] : [{ path: join(own, "config.worktree"), placeholder: "file" } as const]),
 	];
 }

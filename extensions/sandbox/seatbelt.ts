@@ -35,10 +35,11 @@ export function seatbeltProfile(policy: SandboxPolicy): string {
 			"allow file-write*",
 			policy.reopen.filter((reopened) => reopened.writable).map((reopened) => reopened.path),
 		),
-		...policy.readOnly.flatMap((kept) => [
-			...rule("deny file-write*", [kept.path]),
-			...rule("allow file-write*", kept.except === undefined ? [] : [kept.except]),
-		]),
+		...policy.readOnly.map(({ path, except }) =>
+			except === undefined
+				? `(deny file-write* (subpath ${quote(path)}))`
+				: `(deny file-write* (require-all (subpath ${quote(path)}) (require-not (subpath ${quote(except)}))))`,
+		),
 	].join("\n");
 }
 
