@@ -259,6 +259,7 @@ describe("the sandbox switch", () => {
 			await expect(test.bash({ command: "echo ran" })).rejects.toThrow(
 				"Nothing runs, because the sandbox cannot start.",
 			);
+			process.env.PATH = path;
 			await test.command("");
 			await test.command("off");
 
@@ -266,6 +267,21 @@ describe("the sandbox switch", () => {
 			expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
 		},
 	);
+
+	it("keeps refusing after a settings file is fixed when Pi started with no screen", async () => {
+		const test = setup({});
+		const file = join(test.cwd, ".pi", "settings.json");
+		mkdirSync(join(test.cwd, ".pi"));
+		writeFileSync(file, "{ not json");
+
+		test.start();
+		writeFileSync(file, "{}");
+
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
+			`Nothing runs, because Pi cannot load ${file}`,
+		);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
 
 	it("keeps what the user switched to when the same copy of the extension is started again", async () => {
 		const test = setup({ sandbox: { enabled: false } }, {});
@@ -737,21 +753,6 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		writeFileSync(file, '{ "sandbox": { "network": false } }');
 		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
-		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
-	});
-
-	it("keeps refusing after a settings file is fixed when Pi started with no screen", async () => {
-		const test = setup({});
-		const file = join(test.cwd, ".pi", "settings.json");
-		mkdirSync(join(test.cwd, ".pi"));
-		writeFileSync(file, "{ not json");
-
-		test.start();
-		writeFileSync(file, "{}");
-
-		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
-			`Nothing runs, because Pi cannot load ${file}`,
-		);
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
 	});
 
