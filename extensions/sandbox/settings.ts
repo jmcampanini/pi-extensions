@@ -201,7 +201,9 @@ function optional<T>(raw: unknown, at: string, read: (raw: unknown, at: string) 
 }
 
 function boolean(raw: unknown, at: string): boolean {
-	if (typeof raw !== "boolean") throw new Error(`${at} must be true or false`);
+	if (typeof raw !== "boolean") {
+		throw new Error(`${at} must be true or false${typeof raw === "string" ? ", written without quotes" : ""}`);
+	}
 	return raw;
 }
 

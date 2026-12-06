@@ -167,7 +167,9 @@ describe("the sandbox switch", () => {
 		expect(Object.keys((test.tool().parameters as { properties: object }).properties)).toEqual(["command", "timeout"]);
 		expect(test.decisions).toEqual([]);
 		expect(test.statuses).toEqual(["sandbox off"]);
-		expect(test.notified).toEqual([]);
+		expect(test.notified).toEqual([
+			'warning: The sandbox is off, because the settings say "enabled": false. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it on for this session.',
+		]);
 	});
 
 	it("applies no deny rule while the sandbox is off", async () => {
@@ -191,13 +193,16 @@ describe("the sandbox switch", () => {
 		expect(result.text).toContain("ran");
 	});
 
-	it("says so when it is switched on over wrong settings, and runs nothing", async () => {
+	it("says that nothing runs each time it reports being on over wrong settings", async () => {
 		const test = setup(WRONG, {});
 		test.start();
 
 		await test.command("on");
+		await test.command("");
+		await test.command("on");
 
-		expect(test.notified[1]).toBe(`error: The sandbox is on. Nothing runs, because ${WRONG_TEXT}`);
+		const stopped = `error: The sandbox is on. Nothing runs, because ${WRONG_TEXT}`;
+		expect(test.notified.slice(1)).toEqual([stopped, stopped, stopped]);
 		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(`Nothing runs, because ${WRONG_TEXT}`);
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
 	});
@@ -225,7 +230,7 @@ describe("the sandbox switch", () => {
 
 		expect(test.notified).toEqual([
 			"info: The sandbox is on. /sandbox off switches it.",
-			"warning: /sandbox takes on or off. Alone, it shows whether the sandbox is on.",
+			"warning: /sandbox takes on or off, and the sandbox is on now.",
 			"info: The sandbox is already on.",
 		]);
 		expect(test.switches).toEqual([]);
@@ -617,7 +622,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(on.isError).toBe(true);
 		expect(existsSync(join(outside, "on.txt"))).toBe(false);
 		expect(test.notified).toEqual([
-			"warning: The sandbox is off until you run /sandbox on or Pi loads its extensions again. bash commands run with your full access, and nothing is reviewed.",
+			"warning: The sandbox is off until you run /sandbox on, restart Pi, or use /reload, /new, or /resume. bash commands run with your full access, and nothing is reviewed.",
 			"info: The sandbox is on.",
 		]);
 		expect(test.statuses).toEqual([undefined, "sandbox off", undefined]);
@@ -651,6 +656,20 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(afterOn.isError).toBe(true);
 		expect(existsSync(join(outside, "on.txt"))).toBe(false);
 		expect(test.decisions.map((decision) => decision.decision)).toEqual(["approve"]);
+	});
+
+	it("leaves the hint off a command that was blocked while the user switched the sandbox off", async () => {
+		const outside = outsideFolder();
+		const test = setup({}, {});
+		test.start();
+
+		const running = test.bash({ command: `sleep 0.3; echo ran > ${quoted(join(outside, "late.txt"))}` });
+		await test.command("off");
+		const result = await running;
+
+		expect(result.isError).toBe(true);
+		expect(existsSync(join(outside, "late.txt"))).toBe(false);
+		expect(result.text).not.toContain(HINT);
 	});
 
 	it("runs with a shell from the home folder inside the sandbox", async () => {

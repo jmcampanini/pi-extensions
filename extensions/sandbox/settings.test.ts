@@ -78,7 +78,11 @@ describe("readSandboxSettings", () => {
 		["a section that is not an object", { sandbox: "on" }, "sandbox must be an object"],
 		["a misspelled setting", { sandbox: { netwrok: true } }, "sandbox.netwrok is not a setting"],
 		["a mistyped setting", { sandbox: { network: "yes" } }, "sandbox.network must be true or false"],
-		["a switch that is not true or false", { sandbox: { enabled: "false" } }, "sandbox.enabled must be true or false"],
+		[
+			"a switch that is not true or false",
+			{ sandbox: { enabled: "false" } },
+			"sandbox.enabled must be true or false, written without quotes",
+		],
 		["an unknown stage type", { sandbox: { stages: [{ id: "a", type: "model" }] } }, "sandbox.stages[0].type must be"],
 		["a stage with no id", { sandbox: { stages: [{ type: "human" }] } }, "sandbox.stages[0].id must be"],
 		[

@@ -38,6 +38,7 @@ const SANDBOX_DESCRIPTION = [
 		: []),
 	"A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.",
 	"An escalation is reviewed before the command runs, sometimes by the user. A denial comes back with the reviewer's reason.",
+	"Only the user can switch the sandbox itself, by typing /sandbox off or /sandbox on.",
 ].join(" ");
 
 const parameters = Type.Object({
@@ -163,7 +164,8 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			});
 			const result = await sandboxed.execute(toolCallId, call, signal, onUpdate, ctx);
 
-			const hint = result.isError ? sandboxBlockHint(textOf(result.content), policy) : undefined;
+			// The switch may have gone off while the command ran, and then there is no escalation to send.
+			const hint = result.isError && on ? sandboxBlockHint(textOf(result.content), policy) : undefined;
 			return hint === undefined ? result : { ...result, content: [...result.content, { type: "text", text: hint }] };
 		},
 	});
@@ -188,26 +190,32 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	// so a later one keeps what the user switched to.
 	let started = false;
 	pi.on("session_start", (_event, ctx) => {
-		use(started ? on : sandboxEnabled(pi.getSettings() as Record<string, unknown>), ctx);
+		const offBySetting = !started && !sandboxEnabled(pi.getSettings() as Record<string, unknown>);
+		use(started ? on : !offBySetting, ctx);
 		started = true;
+		if (!ctx.hasUI) return;
 
 		const settings = settingsFor(ctx);
-		if (!("problem" in settings) || !ctx.hasUI) return;
-		if (on) ctx.ui.notify(`Nothing runs, because ${settings.problem}`, "error");
-		else ctx.ui.notify(`The sandbox is off. Switched on, it would run nothing, because ${settings.problem}`, "warning");
-	});
-
-	const announce = (ctx: ExtensionContext): void => {
-		if (!on) {
+		if ("problem" in settings && on) {
+			ctx.ui.notify(`Nothing runs, because ${settings.problem}`, "error");
+		} else if ("problem" in settings) {
+			ctx.ui.notify(`The sandbox is off. Switched on, it would run nothing, because ${settings.problem}`, "warning");
+		} else if (offBySetting) {
 			ctx.ui.notify(
-				"The sandbox is off until you run /sandbox on or Pi loads its extensions again. bash commands run with your full access, and nothing is reviewed.",
+				'The sandbox is off, because the settings say "enabled": false. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it on for this session.',
 				"warning",
 			);
-			return;
 		}
-		const settings = settingsFor(ctx);
-		if ("problem" in settings) ctx.ui.notify(`The sandbox is on. Nothing runs, because ${settings.problem}`, "error");
-		else ctx.ui.notify("The sandbox is on.", "info");
+	});
+
+	/** Says whether the sandbox is on, and when it is on with nothing able to run, says that too. */
+	const report = (ctx: ExtensionContext, whenFine: string): void => {
+		const settings = on ? settingsFor(ctx) : undefined;
+		if (settings !== undefined && "problem" in settings) {
+			ctx.ui.notify(`The sandbox is on. Nothing runs, because ${settings.problem}`, "error");
+		} else {
+			ctx.ui.notify(whenFine, "info");
+		}
 	};
 
 	pi.registerCommand("sandbox", {
@@ -220,15 +228,21 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const word = args.trim();
 			if (word === "") {
-				ctx.ui.notify(`The sandbox is ${on ? "on" : "off"}. /sandbox ${on ? "off" : "on"} switches it.`, "info");
+				report(ctx, `The sandbox is ${on ? "on" : "off"}. /sandbox ${on ? "off" : "on"} switches it.`);
 			} else if (word !== "on" && word !== "off") {
-				ctx.ui.notify("/sandbox takes on or off. Alone, it shows whether the sandbox is on.", "warning");
+				ctx.ui.notify(`/sandbox takes on or off, and the sandbox is ${on ? "on" : "off"} now.`, "warning");
 			} else if ((word === "on") === on) {
-				ctx.ui.notify(`The sandbox is already ${word}.`, "info");
+				report(ctx, `The sandbox is already ${word}.`);
 			} else {
 				use(word === "on", ctx);
 				pi.appendEntry(SWITCH_ENTRY, { on });
-				announce(ctx);
+				if (on) report(ctx, "The sandbox is on.");
+				else {
+					ctx.ui.notify(
+						"The sandbox is off until you run /sandbox on, restart Pi, or use /reload, /new, or /resume. bash commands run with your full access, and nothing is reviewed.",
+						"warning",
+					);
+				}
 			}
 		},
 	});
