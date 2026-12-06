@@ -20,7 +20,8 @@ import type { Decision } from "./review/review.ts";
 type Answers = { select?: string | undefined; input?: string | undefined };
 
 const HINT = "Re-send with an escalation if the command needs more access.";
-const noSandbox = "problem" in findEngine([process.cwd(), realpathSync(tmpdir())]);
+const engine = findEngine([process.cwd(), realpathSync(tmpdir())]);
+const noSandbox = "problem" in engine;
 
 const dirs: string[] = [];
 const path = process.env.PATH;
@@ -311,6 +312,10 @@ describe("the sandbox switch", () => {
 
 		expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
 	});
+});
+
+it.runIf(process.env.SANDBOX_TESTS === "required")("finds a sandbox where the tests must run in one", () => {
+	expect(engine).not.toHaveProperty("problem");
 });
 
 describe.runIf(noSandbox)("bash without a sandbox", () => {

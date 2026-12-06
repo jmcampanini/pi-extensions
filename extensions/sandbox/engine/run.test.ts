@@ -13,7 +13,7 @@ describe("run", () => {
 		const output = collect();
 		const started = Date.now();
 
-		const result = await run(sh("(while true; do echo tick; sleep 0.05; done) & echo done; exit 7"), process.cwd(), {
+		const result = await run(sh("(while true; do echo tick; done) & echo done; exit 7"), process.cwd(), {
 			onData: output.onData,
 			timeout: 1,
 		});

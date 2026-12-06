@@ -16,9 +16,17 @@ concurrency:
 
 jobs:
   check:
-    name: check
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: check
+            runner: ubuntu-latest
+          - name: check-macos
+            runner: macos-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,6 +48,8 @@ jobs:
 
       - name: Check
         id: check
+        env:
+          SANDBOX_TESTS: required
         run: mise run check
 
       - name: Verify check left the checkout unchanged
