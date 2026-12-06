@@ -62,5 +62,6 @@ function clip(text: string, maxLines: number, maxChars: number): string {
 	if (kept.length === text.length) return text;
 
 	const hiddenLines = lines.length - kept.split("\n").length;
-	return `${kept}\n… ${hiddenLines > 0 ? `${hiddenLines} more lines` : "more"} not shown here`;
+	const hidden = hiddenLines > 0 ? `${hiddenLines} more lines` : `${text.length - kept.length} more characters`;
+	return `${kept}\n… ${hidden} not shown here`;
 }

@@ -73,7 +73,7 @@ describe("the human stage", () => {
 			"… 30 more lines not shown here",
 			"",
 			`Reason: ${"r".repeat(300)}`,
-			"… more not shown here",
+			"… 100 more characters not shown here",
 		]);
 	});
 

@@ -1,23 +1,31 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import {
+	CONFIG_DIR_NAME,
+	createBashToolDefinition,
+	type ExtensionAPI,
+	getAgentDir,
+} from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { type Engine, findEngine } from "./engine.ts";
 import { sandboxBlockHint } from "./hint.ts";
-import { absolutePath, resolvePolicy } from "./policy.ts";
+import { absolutePath, isInside, type ProtectedPath, resolvePolicy } from "./policy.ts";
 import { type Escalation, PIPELINE, review } from "./review.ts";
 import { run } from "./run.ts";
-import { readSandboxSettings } from "./settings.ts";
+import { checkSettingsFiles, readSandboxSettings } from "./settings.ts";
 import { buildStages, type Prompter } from "./stages.ts";
 
 /** Custom session entry that records each decision with the context the stages left. */
 export const DECISION_ENTRY = "sandbox-decision";
 
+const ON_MACOS = process.platform === "darwin";
+
 const SANDBOX_DESCRIPTION = [
-	"Commands run inside a sandbox. Unless the user's settings say otherwise, a sandboxed command has no network access, can write only inside the working directory and /tmp, and cannot read some credential folders.",
-	'To run a command the sandbox would block, send `escalation` with a `reason` and the `access` it needs. Ask for specific access where you can: `network`, `write` paths, and `read` paths, where every write path must already exist. Ask for "full" only when the command cannot work inside a sandbox at all.',
-	"The git folder's `config` and `hooks` and the project's `.pi` folder can be written only with \"full\". A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.",
+	`Commands run inside a sandbox. Unless the user's settings say otherwise, a sandboxed command has no network access, can write only inside the working directory, the repository's git folder, and ${ON_MACOS ? "/tmp and $TMPDIR" : "/tmp"}, and cannot read some credential folders.`,
+	`To run a command the sandbox would block, send \`escalation\` with a \`reason\` and the \`access\` it needs. Ask for specific access where you can: \`network\`, \`write\` paths, and \`read\` paths${ON_MACOS ? "" : ", where every write path must already exist"}. Ask for "full" only when the command cannot work inside a sandbox at all.`,
+	`The git folder's \`config\` and \`hooks\` and the project's \`.pi\` folder can be written only with "full".${ON_MACOS ? ' `open`, `osascript`, `pbcopy`, and `pbpaste` wait forever in the sandbox, so they need "full" too.' : ""} A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.`,
 	"An escalation is reviewed before the command runs, sometimes by the user. A denial comes back with the reviewer's reason.",
 ].join(" ");
 
@@ -35,7 +43,11 @@ const parameters = Type.Object({
 					Type.Object(
 						{
 							network: Type.Optional(Type.Boolean({ description: "Reach the network" })),
-							write: Type.Optional(Type.Array(Type.String(), { description: "Existing paths to make writable" })),
+							write: Type.Optional(
+								Type.Array(Type.String(), {
+									description: ON_MACOS ? "Paths to make writable" : "Existing paths to make writable",
+								}),
+							),
 							read: Type.Optional(Type.Array(Type.String(), { description: "Hidden paths to make readable" })),
 						},
 						{ description: "Stay in the sandbox with these additions" },
@@ -53,7 +65,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		try {
-			readSettings(pi);
+			readSettings(pi, ctx.cwd);
 		} catch (error) {
 			if (ctx.hasUI) ctx.ui.notify(error instanceof Error ? error.message : String(error), "error");
 		}
@@ -68,19 +80,16 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		],
 		parameters,
 		async execute(toolCallId, { command, timeout, escalation }, signal, onUpdate, ctx) {
-			const settings = readSettings(pi);
+			const settings = readSettings(pi, ctx.cwd);
 			const where = { cwd: ctx.cwd, home: homedir() };
-			engine ??= findEngine(resolvePolicy(settings, "sandbox", where).write);
+			const byDefault = resolvePolicy(settings, "sandbox", where);
+			engine ??= findEngine(byDefault.write);
 			if ("problem" in engine) throw new Error(`Nothing runs, because the sandbox cannot start. ${engine.problem}`);
 
 			const asked = escalation === undefined ? null : resolveEscalation(escalation, where);
-			if (asked !== null && asked.access !== "full" && process.platform === "linux") {
-				const missing = asked.access.write.find((path) => !existsSync(path));
-				if (missing !== undefined) {
-					throw new Error(
-						`The write path ${missing} does not exist, and the sandbox can open only paths that do. Ask for a folder that exists.`,
-					);
-				}
+			if (asked !== null && asked.access !== "full") {
+				const problem = writeGrantProblem(asked.access.write, byDefault.readOnly);
+				if (problem !== undefined) throw new Error(problem);
 			}
 
 			const dismissedBy = signal === undefined ? {} : { signal };
@@ -153,8 +162,25 @@ function resolveEscalation(
 	};
 }
 
-function readSettings(pi: ExtensionAPI) {
+/** Why a write grant could not do what it asks for, known before anyone is asked to approve it. */
+function writeGrantProblem(paths: readonly string[], readOnly: readonly ProtectedPath[]): string | undefined {
+	for (const path of paths) {
+		if (process.platform === "linux" && !existsSync(path)) {
+			return `The write path ${path} does not exist, and the sandbox can open only paths that do. Ask for a folder that exists.`;
+		}
+		const keptReadOnly = readOnly.some(
+			(kept) => isInside(path, kept.path) && !(kept.except !== undefined && isInside(path, kept.except)),
+		);
+		if (keptReadOnly) {
+			return `The write path ${path} stays read-only in the sandbox whatever is granted. Ask for "full" access if the command must write there.`;
+		}
+	}
+	return undefined;
+}
+
+function readSettings(pi: ExtensionAPI, cwd: string) {
 	try {
+		checkSettingsFiles([join(getAgentDir(), "settings.json"), join(cwd, CONFIG_DIR_NAME, "settings.json")]);
 		return readSandboxSettings(pi.getSettings() as Record<string, unknown>);
 	} catch (error) {
 		const problem = error instanceof Error ? error.message : String(error);

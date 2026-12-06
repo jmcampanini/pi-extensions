@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { isRecord, isStringArray, parseAccess } from "./access.ts";
 import type { Rule } from "./rules.ts";
 
@@ -52,6 +53,23 @@ export function readSandboxSettings(settings: Record<string, unknown>): SandboxS
 		denyRead: optional(section.denyRead, "sandbox.denyRead", strings) ?? DEFAULT_SANDBOX_SETTINGS.denyRead,
 		stages,
 	};
+}
+
+/**
+ * Throws when Pi cannot read one of its settings files. Pi warns about such a file once at startup and goes on
+ * without it, which drops the file's deny rules along with everything else in it.
+ */
+export function checkSettingsFiles(paths: readonly string[]): void {
+	for (const path of paths) {
+		if (!existsSync(path)) continue;
+		try {
+			const text = readFileSync(path, "utf8");
+			if (text !== "") JSON.parse(text.replace(/^\uFEFF/, ""));
+		} catch (error) {
+			const cause = error instanceof Error ? error.message : String(error);
+			throw new Error(`Pi cannot read ${path}, so it uses nothing in it (${cause})`, { cause: error });
+		}
+	}
 }
 
 function readStage(raw: unknown, index: number): StageSettings {

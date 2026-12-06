@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { findEngine } from "./engine.ts";
 import sandboxExtension, { DECISION_ENTRY } from "./index.ts";
 import type { Decision } from "./review.ts";
@@ -23,6 +23,15 @@ const noSandbox = "problem" in findEngine([process.cwd(), realpathSync(tmpdir())
 
 const dirs: string[] = [];
 const path = process.env.PATH;
+
+const agentDir = mkdtempSync(join(tmpdir(), "sandbox-extension-agent-"));
+beforeAll(() => {
+	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+});
+afterAll(() => {
+	vi.unstubAllEnvs();
+	rmSync(agentDir, { recursive: true, force: true });
+});
 afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 	process.env.PATH = path;
@@ -429,4 +438,35 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(test.asked).toEqual([]);
 		},
 	);
+
+	it("refuses a write grant inside a path that stays read-only, before anyone is asked", async () => {
+		const test = setup({}, { select: "Approve" });
+		mkdirSync(join(test.cwd, ".pi"));
+		writeFileSync(join(test.cwd, ".pi", "settings.json"), "{}");
+
+		await expect(
+			test.bash({
+				command: "echo {} > .pi/settings.json",
+				escalation: { reason: "edit the settings", access: { write: [".pi/settings.json"] } },
+			}),
+		).rejects.toThrow(
+			`The write path ${test.cwd}/.pi/settings.json stays read-only in the sandbox whatever is granted. Ask for "full" access if the command must write there.`,
+		);
+		expect(test.asked).toEqual([]);
+	});
+
+	it("runs nothing when Pi could not read a settings file, since its deny rules went with it", async () => {
+		const test = setup({}, {});
+		const file = join(test.cwd, ".pi", "settings.json");
+		mkdirSync(join(test.cwd, ".pi"));
+		writeFileSync(file, '{ "sandbox": { "network": false, } }');
+		const problem = `Nothing runs, because the sandbox settings are wrong: Pi cannot read ${file}, so it uses nothing in it (`;
+
+		test.start();
+		expect(test.notified).toHaveLength(1);
+		expect(test.notified[0]).toContain(problem);
+
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
 });

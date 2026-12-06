@@ -34,7 +34,7 @@ The tool keeps Pi's `command` and `timeout` parameters and adds one.
 }
 ```
 
-Paths may start with `~` and relative paths are resolved against the working directory. On Linux a `write` path the model asks for must already exist, and the call fails before review when it does not.
+Paths may start with `~` and relative paths are resolved against the working directory. On Linux a `write` path the model asks for must already exist, and the call fails before review when it does not. A `write` path inside a folder the sandbox keeps read-only, such as `.pi` or the git `hooks` folder, fails before review too, because only `"full"` access can write there.
 
 Pi's `shellPath` and `shellCommandPrefix` settings still apply. The prefix runs inside the sandbox with the command, and the rules read only the command the model sent.
 
@@ -66,7 +66,7 @@ A list you set replaces the default list, so repeat the defaults you want to kee
 
 Every stage entry also accepts `onError` (`"deny"` or `"pass"`, default `"deny"`), which says what a stage that throws counts as, and `contextOnly` (default `false`), which records the stage's approve or deny as context and lets the review continue.
 
-A setting that is present and wrong, including a misspelled key, stops every `bash` call with a message naming it, and the same message appears when a session starts. Nothing is dropped silently, because a dropped deny rule or a rule that falls back to `"full"` changes what runs without a sandbox. Pi reads settings when a session starts, so run `/reload` after a fix.
+A setting that is present and wrong, including a misspelled key, stops every `bash` call with a message naming it, and the same message appears when a session starts. Nothing is dropped silently, because a dropped deny rule or a rule that falls back to `"full"` changes what runs without a sandbox. A settings file that is not valid JSON counts as wrong as well: Pi skips the whole file with one warning at startup, so the extension stops `bash` until the file is fixed. Pi reads settings when a session starts, so run `/reload` after a fix.
 
 
 ## Stages
@@ -143,10 +143,10 @@ Each decision is also saved in the session file as a `sandbox-decision` entry, w
 - On Linux a `denyRead` folder appears as an empty folder that cannot be listed, and a `denyRead` file reads as empty. A `write` path that does not exist is skipped.
 - A helper in an approved line gets that line's access.
 - On Linux a process a sandboxed command leaves running in the background is stopped when the command returns. A dev server or watcher that must keep running needs `"full"` access. On macOS such a process keeps running inside the sandbox, and one that started its own session also outlives a timeout.
-- On macOS a sandboxed command cannot move or delete a folder that holds a `denyRead` or read-only path, which includes the project folder and the git folder. Programs that run as another user, such as `ps`, `top`, and `sudo`, do not start, and `open` waits until the call's timeout.
+- On macOS a sandboxed command cannot move or delete a folder that holds a `denyRead` or read-only path, which includes the project folder and the git folder. Programs that run as another user, such as `ps`, `top`, and `sudo`, do not start. `open`, `osascript`, `pbcopy`, and `pbpaste` wait until the call's timeout, because they need system services the sandbox closes, and they work with `"full"` access.
 - Git protection covers the default `hooks` folder and the config files. Hooks kept elsewhere through `core.hooksPath` are ordinary project files, which a sandboxed command can edit like any other. A submodule's git folder is not writable, so commits inside a submodule need an escalation.
 - On Linux `bwrap` is taken from the first `PATH` folder that a sandboxed command cannot write to, and it is started directly, with no shell in between. Programs built for a second architecture, such as 32-bit programs on a 64-bit machine, are killed inside the sandbox, and programs that need a Unix socket of their own need `"full"` access.
-- From a repository's main checkout, `git worktree add` and `git worktree remove` need `"full"` access, because they write the records of other worktrees.
+- From a repository's main checkout, `git worktree add` and `git worktree remove` need `"full"` access, because they write the records of other worktrees. In a linked worktree `git gc` finishes its work and prints an error about another worktree's `HEAD`, for the same reason.
 - macOS confinement is weaker than Linux. The Seatbelt profile allows Mach services unless it names them, and it names only LaunchServices and Apple Events, so other routes to `launchd` stay open. With `network` granted, a macOS command can also connect to Unix sockets.
 
 Planned work is in [ROADMAP.md](ROADMAP.md).
