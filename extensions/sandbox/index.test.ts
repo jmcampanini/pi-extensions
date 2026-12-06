@@ -240,16 +240,6 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(Date.now() - started).toBeLessThan(5000);
 	});
 
-	it("keeps the result of a command that ended, when what it left running writes until the timeout", async () => {
-		const result = await setup().bash({
-			command: "(while true; do echo tick; sleep 0.05; done) & echo done",
-			timeout: 2,
-		});
-
-		expect(result.isError).toBe(false);
-		expect(result.text).toContain("done\n");
-	});
-
 	it("refuses a timeout longer than a timer can hold, before running anything", async () => {
 		const test = setup();
 

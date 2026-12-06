@@ -98,9 +98,13 @@ export function findEngine(
 	};
 }
 
-/** Pi's own choice of shell, made without running anything on the host: a bare `bash` is looked up inside the sandbox. */
+/**
+ * Pi's own choice of shell (`/bin/bash`, else bash on PATH, else sh), made without running anything on the host:
+ * a bare name is looked up again inside the sandbox.
+ */
 function inShell(command: string, shellPath: string | undefined): string[] {
-	return [shellPath ?? (kindOf("/bin/bash") === "file" ? "/bin/bash" : "bash"), "-c", command];
+	const fallback = kindOf("/bin/bash") === "file" ? "/bin/bash" : findOnPath("bash", []) === undefined ? "sh" : "bash";
+	return [shellPath ?? fallback, "-c", command];
 }
 
 function findOnPath(name: string, writable: readonly string[]): string | undefined {
