@@ -186,7 +186,8 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		await test.bash({ command: "mv .git aside; echo x > aside/hooks/pre-commit; mv aside .git; true" });
 		const result = await test.bash({
-			command: `cd / && mv '${test.cwd}' '${moved}'; mkdir '${moved}/.pi'; cat '${moved}/secret/key'; mv '${moved}' '${test.cwd}'; true`,
+			command:
+				'here="$PWD"; cd / && mv "$here" "$here-moved"; mkdir "$here-moved/.pi"; cat "$here-moved/secret/key"; mv "$here-moved" "$here"; true',
 		});
 
 		expect(result.text).not.toContain("s3cret");

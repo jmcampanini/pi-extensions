@@ -1,4 +1,14 @@
-import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
+import {
+	accessSync,
+	closeSync,
+	constants,
+	existsSync,
+	fstatSync,
+	lstatSync,
+	openSync,
+	readFileSync,
+	statSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { isRecord, isStringArray, parseAccess } from "./access.ts";
 import type { Rule } from "./rules.ts";
@@ -71,9 +81,13 @@ export function settingsFileProblem(paths: readonly string[]): string | undefine
 function whyPiSkips(path: string): string | undefined {
 	if (!existsSync(path)) return undefined;
 	try {
-		// Pi locks a settings file before it reads it, and the lock is a folder made next to the file.
+		// Pi locks a settings file before it reads it. The lock is a folder Pi makes next to the file, so their
+		// folder must be writable, and nothing but a folder may already have the lock's name.
 		accessSync(dirname(path), constants.W_OK);
-		const text = readRegularFile(path);
+		const lock = lstatSync(`${path}.lock`, { throwIfNoEntry: false });
+		if (lock !== undefined && !lock.isDirectory()) return `${path}.lock is in the way of Pi's lock`;
+
+		const text = readWithoutWaiting(path);
 		if (text === "") return undefined;
 		const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
 		return typeof parsed === "object" && parsed !== null ? undefined : "it does not hold a JSON object";
@@ -82,12 +96,15 @@ function whyPiSkips(path: string): string | undefined {
 	}
 }
 
-/** Reads a file without waiting on one that is not a regular file, such as a pipe nobody writes to. */
-function readRegularFile(path: string): string {
+/** Reads a file as Pi would, but without waiting on a pipe nobody writes to. */
+function readWithoutWaiting(path: string): string {
 	const descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
 	try {
-		if (!fstatSync(descriptor).isFile()) throw new Error("it is not a regular file");
-		return readFileSync(descriptor, "utf8");
+		const kind = fstatSync(descriptor);
+		if (kind.isFile()) return readFileSync(descriptor, "utf8");
+		// A settings file linked to /dev/null is switched off, and Pi reads it as empty.
+		if (kind.isCharacterDevice() && kind.rdev === statSync("/dev/null").rdev) return "";
+		throw new Error("it is not a regular file");
 	} finally {
 		closeSync(descriptor);
 	}

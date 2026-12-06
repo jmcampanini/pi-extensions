@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -158,6 +158,22 @@ describe("settingsFileProblem", () => {
 		const files = [fileHolding(undefined), fileHolding(""), fileHolding('{ "sandbox": {} }'), fileHolding("\uFEFF{}")];
 
 		expect(settingsFileProblem(files)).toBeUndefined();
+	});
+
+	it("reads a file linked to /dev/null as empty, as Pi does", () => {
+		const file = fileHolding(undefined);
+		symlinkSync("/dev/null", file);
+
+		expect(settingsFileProblem([file])).toBeUndefined();
+	});
+
+	it("names a file whose lock Pi cannot make because a file has the lock's name", () => {
+		const file = fileHolding("{}");
+		writeFileSync(`${file}.lock`, "");
+
+		expect(settingsFileProblem([file])).toBe(
+			`Pi cannot load ${file}, so it uses nothing in it (${file}.lock is in the way of Pi's lock)`,
+		);
 	});
 
 	it("names a file that is not JSON", () => {
