@@ -193,9 +193,10 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		const offBySetting = !started && !sandboxEnabled(pi.getSettings() as Record<string, unknown>);
 		use(started ? on : !offBySetting, ctx);
 		started = true;
-		if (!ctx.hasUI) return;
 
+		// Asked for here even with no screen to show a problem on, so that the settings files are looked at now.
 		const settings = settingsFor(ctx);
+		if (!ctx.hasUI) return;
 		if ("problem" in settings && on) {
 			ctx.ui.notify(`Nothing runs, because ${settings.problem}`, "error");
 		} else if ("problem" in settings) {
@@ -213,6 +214,8 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		const settings = on ? settingsFor(ctx) : undefined;
 		if (settings !== undefined && "problem" in settings) {
 			ctx.ui.notify(`The sandbox is on. Nothing runs, because ${settings.problem}`, "error");
+		} else if (on && engine !== undefined && "problem" in engine) {
+			ctx.ui.notify(`The sandbox is on. Nothing runs, because the sandbox cannot start. ${engine.problem}`, "error");
 		} else {
 			ctx.ui.notify(whenFine, "info");
 		}
@@ -239,7 +242,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				if (on) report(ctx, "The sandbox is on.");
 				else {
 					ctx.ui.notify(
-						"The sandbox is off until you run /sandbox on, restart Pi, or use /reload, /new, or /resume. bash commands run with your full access, and nothing is reviewed.",
+						"The sandbox is off. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it back on, and a restart, /reload, /new, or /resume returns it to what the settings say.",
 						"warning",
 					);
 				}

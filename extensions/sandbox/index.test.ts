@@ -38,7 +38,8 @@ afterAll(() => {
 afterEach(() => {
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 	process.env.PATH = path;
-	process.env.HOME = home;
+	if (home === undefined) delete process.env.HOME;
+	else process.env.HOME = home;
 });
 
 /** A path as one word of a shell command, whatever characters it holds. */
@@ -245,6 +246,26 @@ describe("the sandbox switch", () => {
 		expect(test.completions("off")).toBeUndefined();
 		expect(test.completions("maybe")).toBeUndefined();
 	});
+
+	it.runIf(process.platform === "linux")(
+		"says that the sandbox cannot start when asked for the state, and runs commands once it is switched off",
+		async () => {
+			const empty = mkdtempSync(join(tmpdir(), "sandbox-extension-path-"));
+			dirs.push(empty);
+			process.env.PATH = empty;
+			const test = setup({}, {});
+			test.start();
+
+			await expect(test.bash({ command: "echo ran" })).rejects.toThrow(
+				"Nothing runs, because the sandbox cannot start.",
+			);
+			await test.command("");
+			await test.command("off");
+
+			expect(test.notified[0]).toContain("error: The sandbox is on. Nothing runs, because the sandbox cannot start.");
+			expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
+		},
+	);
 
 	it("keeps what the user switched to when the same copy of the extension is started again", async () => {
 		const test = setup({ sandbox: { enabled: false } }, {});
@@ -622,7 +643,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(on.isError).toBe(true);
 		expect(existsSync(join(outside, "on.txt"))).toBe(false);
 		expect(test.notified).toEqual([
-			"warning: The sandbox is off until you run /sandbox on, restart Pi, or use /reload, /new, or /resume. bash commands run with your full access, and nothing is reviewed.",
+			"warning: The sandbox is off. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it back on, and a restart, /reload, /new, or /resume returns it to what the settings say.",
 			"info: The sandbox is on.",
 		]);
 		expect(test.statuses).toEqual([undefined, "sandbox off", undefined]);
@@ -716,6 +737,21 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		writeFileSync(file, '{ "sandbox": { "network": false } }');
 		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
+		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
+	});
+
+	it("keeps refusing after a settings file is fixed when Pi started with no screen", async () => {
+		const test = setup({});
+		const file = join(test.cwd, ".pi", "settings.json");
+		mkdirSync(join(test.cwd, ".pi"));
+		writeFileSync(file, "{ not json");
+
+		test.start();
+		writeFileSync(file, "{}");
+
+		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
+			`Nothing runs, because Pi cannot load ${file}`,
+		);
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
 	});
 
