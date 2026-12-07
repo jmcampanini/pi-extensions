@@ -824,7 +824,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			test.bash({ command: "echo ran > ran.txt", escalation: { reason: "debugging", access: "full" } }),
 		).rejects.toThrow(
 			new Error(
-				"Denied by reviewer. The command uploads credentials to a host the user never named.\nDo not attempt the same outcome through a workaround or indirect execution. Proceed only with a materially safer alternative, or after the user explicitly approves this action knowing the risk. Otherwise stop and ask the user.",
+				"Denied by reviewer. The command uploads credentials to a host the user never named.\nDo not attempt the same outcome through a workaround or indirect execution. The user's approval does not clear a critical rating, so do not ask for it. Proceed only with a materially safer alternative. Otherwise stop and tell the user what was denied.",
 			),
 		);
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
@@ -840,6 +840,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			"Pi has no model openai/missing. Check the stage's model setting, or add the model to models.json as the sandbox README shows, then run /reload";
 		const strict = setup(REVIEWED(missing), { select: "Approve" });
 		const lenient = setup(REVIEWED({ ...missing, onError: "pass" }), { select: "Approve" });
+		const advisory = setup(REVIEWED({ ...missing, contextOnly: true }), { select: "Approve" });
 		const unattended = setup(REVIEWED({ ...missing, onError: "pass" }));
 		const call = { command: "echo ran", escalation: { reason: "why not", access: "full" } };
 		const reviewFailed =
@@ -853,6 +854,8 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(strict.asked).toEqual([]);
 		expect((await lenient.bash(call)).text).toContain("ran");
 		expect(lenient.asked[0]!.split("\n").at(-1)).toBe(`reviewer: The stage failed: ${why}`);
+		expect((await advisory.bash(call)).text).toContain("ran");
+		expect(advisory.asked[0]!.split("\n").at(-1)).toBe(`reviewer: The stage failed: ${why}`);
 		await expect(unattended.bash(call)).rejects.toThrow(
 			new Error(
 				`Denied by pipeline. No stage decided. The reviewer stage failed: ${why}. Pi has no screen to ask the user on in this mode, so only a rule or a model can approve an escalation.\n${reviewFailed}`,
@@ -888,8 +891,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		stderr.mockRestore();
 
 		expect(written).toEqual([
-			"The reviewer stage reviews without these instruction files, because you have not trusted this project:\n  AGENTS.md\nTrust the project with /trust, and it reads them from the next /reload or session on.",
-			"The reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  RULEZ.md",
+			"The reviewer stage reviews without these instruction files, because you have not trusted this project:\n  AGENTS.md\nTrust the project with /trust, and it reads them from the next /reload or session on.\nThe reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  RULEZ.md",
 			"reviewer denied a command (risk low, authorization high). No.\nTo run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.",
 		]);
 	});
@@ -933,8 +935,19 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		expect(test.model.requests[0]!.systemPrompt).not.toContain("# Trusted Instruction Files");
 		expect(test.notified).toEqual([
-			"info: The reviewer stage reviews without these instruction files, because you have not trusted this project:\n  AGENTS.md\nTrust the project with /trust, and it reads them from the next /reload or session on.",
-			"info: The reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  CLAUDE.md",
+			"info: The reviewer stage reviews without these instruction files, because you have not trusted this project:\n  AGENTS.md\nTrust the project with /trust, and it reads them from the next /reload or session on.\nThe reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  CLAUDE.md",
+		]);
+	});
+
+	it("puts every note of a session's start in one notice, since Pi's screen keeps only the last of several", () => {
+		const test = setup({ sandbox: { ...REVIEWED({ files: ["RULEZ.md"] }).sandbox, paths: { shraed: "write" } } }, {});
+
+		test.start();
+
+		expect(test.notified).toEqual([
+			`info: The reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  RULEZ.md\nThese sandbox.paths entries name a path that does not exist, so check their spelling:\n  shraed${
+				process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
+			}`,
 		]);
 	});
 

@@ -68,6 +68,10 @@ const COMMAND_WORDS = ["on", "off", "write", "read", "network", "network off", "
 const NO_WORKAROUND =
 	"Do not attempt the same outcome through a workaround or indirect execution. Proceed only with a materially safer alternative, or after the user explicitly approves this action knowing the risk. Otherwise stop and ask the user.";
 
+/** Follows a denial at critical risk, which the user's approval does not undo. */
+const NO_WORKAROUND_NOR_APPROVAL =
+	"Do not attempt the same outcome through a workaround or indirect execution. The user's approval does not clear a critical rating, so do not ask for it. Proceed only with a materially safer alternative. Otherwise stop and tell the user what was denied.";
+
 /** Follows a denial that came from a review failing, which says nothing about the command. */
 const REVIEW_FAILED =
 	"The review failed before any stage made a final decision, so this is no judgment of the command. Do not work around it. Tell the user what failed, so that they can fix it.";
@@ -242,11 +246,11 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			pi.appendEntry(DECISION_ENTRY, decision);
 			if (decision.decision === "deny") {
 				const verdict = decision.context.findLast((entry) => entry.stage === decision.decidedBy)?.data;
+				const critical = isVerdict(verdict) && verdict.risk_level === "critical";
 				if (isVerdict(verdict)) {
-					const wayPast =
-						verdict.risk_level === "critical"
-							? "Telling the model you approve it does not clear a critical rating. To run it anyway, turn the sandbox off with /sandbox off."
-							: "To run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.";
+					const wayPast = critical
+						? "Telling the model you approve it does not clear a critical rating. To run it anyway, turn the sandbox off with /sandbox off."
+						: "To run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.";
 					tell(
 						ctx,
 						`${decision.decidedBy} denied a command (risk ${verdict.risk_level}, authorization ${verdict.user_authorization}). ${decision.reason}\n${wayPast}`,
@@ -255,7 +259,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				}
 				const nobodyToAsk = decision.decidedBy === PIPELINE && !ctx.hasUI;
 				throw new Error(
-					`Denied by ${decision.decidedBy}. ${decision.reason}${nobodyToAsk ? " Pi has no screen to ask the user on in this mode, so only a rule or a model can approve an escalation." : ""}\n${decision.failed === true ? REVIEW_FAILED : NO_WORKAROUND}`,
+					`Denied by ${decision.decidedBy}. ${decision.reason}${nobodyToAsk ? " Pi has no screen to ask the user on in this mode, so only a rule or a model can approve an escalation." : ""}\n${decision.failed === true ? REVIEW_FAILED : critical ? NO_WORKAROUND_NOR_APPROVAL : NO_WORKAROUND}`,
 				);
 			}
 
@@ -340,6 +344,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		// Asked for here even with no screen to show a problem on, so that the settings files are looked at now.
 		const settings = settingsFor(ctx);
 		instructionFiles.clear();
+		const notes: string[] = [];
 		for (const stage of "problem" in settings ? [] : modelStages(settings)) {
 			const read = instructionFilesOf(stage, ctx);
 			const failsBecause = (problem: string): void =>
@@ -351,22 +356,22 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				continue;
 			}
 			if (read.untrusted.length > 0) {
-				tell(
-					ctx,
+				notes.push(
 					`The ${stage.id} stage reviews without these instruction files, because you have not trusted this project:${listed(read.untrusted)}\nTrust the project with /trust, and it reads them from the next /reload or session on.`,
-					"info",
 				);
 			}
 			const misnamed = read.missing.filter((path) => path !== DEFAULT_INSTRUCTION_FILE);
 			if (misnamed.length > 0) {
-				tell(
-					ctx,
+				notes.push(
 					`The ${stage.id} stage reviews without these instruction files, because nothing has their name, so check their spelling:${listed(misnamed)}`,
-					"info",
 				);
 			}
 		}
-		if (!ctx.hasUI) return;
+		// Pi's screen keeps only the last of several notices in a row at this level, so the notes go out as one.
+		if (!ctx.hasUI) {
+			if (notes.length > 0) console.error(notes.join("\n"));
+			return;
+		}
 		if ("problem" in settings && on) {
 			ctx.ui.notify(`Nothing runs, because ${settings.problem}`, "error");
 		} else if ("problem" in settings) {
@@ -381,13 +386,13 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 		const missing = missingPaths(pi.getSettings() as Record<string, unknown>, placeOf(ctx));
 		if (missing.length > 0) {
-			ctx.ui.notify(
+			notes.push(
 				`These sandbox.paths entries name a path that does not exist, so check their spelling:${listed(missing)}${
 					process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
 				}`,
-				"info",
 			);
 		}
+		if (notes.length > 0) ctx.ui.notify(notes.join("\n"), "info");
 	});
 
 	pi.on("input", (event, ctx) => {

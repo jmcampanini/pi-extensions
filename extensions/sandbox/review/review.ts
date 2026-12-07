@@ -32,7 +32,7 @@ export type ReviewContext = readonly ContextEntry[];
 
 export interface Stage {
 	id: string;
-	/** What a thrown error counts as. */
+	/** What a thrown error counts as. A stage that only informs never denies, so its error is left as context either way. */
 	onError: "deny" | "pass";
 	/** A stage that only informs later stages: its approve or deny is recorded as context and the review goes on. */
 	contextOnly: boolean;
@@ -107,7 +107,7 @@ async function outcomeOf(
 		return {
 			failure,
 			outcome:
-				stage.onError === "deny"
+				stage.onError === "deny" && !stage.contextOnly
 					? { outcome: "deny", reason: message }
 					: { outcome: "pass", context: { error: message } },
 		};

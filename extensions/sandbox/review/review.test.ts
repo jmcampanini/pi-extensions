@@ -166,7 +166,7 @@ describe("review", () => {
 		expect(decision).toMatchObject({
 			decision: "approve",
 			decidedBy: "human",
-			context: [{ stage: "model", data: { outcome: "deny", reason: "The stage failed: model timed out" } }],
+			context: [{ stage: "model", data: { error: "The stage failed: model timed out" } }],
 		});
 	});
 
