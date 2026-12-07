@@ -29,7 +29,7 @@ probe() {
   if out=$(as_tester bwrap "$@" true 2>&1); then echo ok; else echo "$out"; fi
 }
 
-note "### Sysbox ${SYSBOX_VERSION}, $(as_tester bwrap --version)"
+note "### Sysbox ${RUNTIME_VERSION}, $(as_tester bwrap --version)"
 note "- kernel: $(uname -r)"
 note "- root mount: $(awk '$5 == "/" {print $6, $9}' /proc/self/mountinfo)"
 root_bind=$(probe --ro-bind / / --dev /dev)

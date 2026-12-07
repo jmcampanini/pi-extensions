@@ -124,12 +124,12 @@ jobs:
 
       - name: Run the sandbox tests in a Sysbox container
         env:
-          SYSBOX_VERSION: ${{ matrix.sysbox-version }}
+          RUNTIME_VERSION: ${{ matrix.sysbox-version }}
           EXPECT: ${{ matrix.expect }}
         run: |
           mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/bwrap"
           docker run --rm --runtime=sysbox-runc \
-            -e SYSBOX_VERSION -e EXPECT \
+            -e RUNTIME_VERSION -e EXPECT \
             -v "$GITHUB_WORKSPACE:/src:ro" \
             -v "$(mise where node):/opt/node:ro" \
             -v "$RUNNER_TEMP/bwrap:/bwrap:ro" \
