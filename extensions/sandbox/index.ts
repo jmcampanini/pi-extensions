@@ -35,7 +35,7 @@ const SANDBOX_DESCRIPTION = [
 		? [
 				'`open`, `pbcopy`, `pbpaste`, and an `osascript` script that controls another app or uses a scripting addition fail in the sandbox and need "full" too.',
 				'The keychain is closed in the sandbox, so a tool that keeps its login there, such as `gh` or git\'s `osxkeychain` credential helper, is signed out and may call its token invalid or ask for a username: what it can do signed out needs only `network`, and what needs the login needs "full".',
-				"Other system services are closed too, and a program that needs one fails in its own words with no sandbox hint: a certificate or code signature check that macOS itself runs, as `codesign -v` and `security verify-cert` do, fails as if it were untrusted until the command has `network`.",
+				"Other system services are closed too, and a program that needs one fails in its own words with no sandbox hint: a certificate or code signature check that macOS itself runs, as `codesign -v` and `security verify-cert` do, fails as if it were untrusted or unverified until the command has `network`.",
 			]
 		: []),
 	"A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.",
