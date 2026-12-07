@@ -15,10 +15,11 @@ export interface ReviewRequest {
 	escalation: Escalation | null;
 }
 
+/** Any outcome may leave `context` for later stages and for the saved decision. */
 export type StageOutcome =
 	/** `keepPaths` asks that the paths in `access` stay open for the rest of the session. */
-	| { outcome: "approve"; access: Access; reason: string; keepPaths?: true }
-	| { outcome: "deny"; reason: string }
+	| { outcome: "approve"; access: Access; reason: string; keepPaths?: true; context?: unknown }
+	| { outcome: "deny"; reason: string; context?: unknown }
 	| { outcome: "pass"; context?: unknown };
 
 /** What one earlier stage left for later stages. The pipeline never looks inside `data`. */
@@ -40,7 +41,8 @@ export interface Stage {
 
 export type Decision = { requestId: string; decidedBy: string; reason: string; context: ContextEntry[] } & (
 	| { decision: "approve"; access: Access; keepPaths?: true }
-	| { decision: "deny" }
+	/** `failed` marks a denial that nobody's judgment made: a stage failed, alone or on the way to no decision. */
+	| { decision: "deny"; failed?: true }
 );
 
 /** `decidedBy` of a denial no stage made. */
@@ -50,15 +52,18 @@ export const PIPELINE = "pipeline";
 export async function review(request: ReviewRequest, stages: readonly Stage[]): Promise<Decision> {
 	const context: ContextEntry[] = [];
 	const decided = { requestId: request.id, context };
+	const failures: string[] = [];
 
 	for (const stage of stages) {
-		const outcome = await outcomeOf(stage, request, context);
+		const { outcome, failure } = await outcomeOf(stage, request, context);
+		if (failure !== undefined) failures.push(`The ${stage.id} stage failed: ${sentence(failure)}`);
 
-		if (outcome.outcome === "pass") {
-			if (outcome.context !== undefined) context.push({ stage: stage.id, data: outcome.context });
-		} else if (stage.contextOnly) {
+		if (stage.contextOnly && outcome.outcome !== "pass") {
 			context.push({ stage: stage.id, data: outcome });
-		} else if (outcome.outcome === "approve") {
+			continue;
+		}
+		if (outcome.context !== undefined) context.push({ stage: stage.id, data: outcome.context });
+		if (outcome.outcome === "approve") {
 			return {
 				...decided,
 				decision: "approve",
@@ -67,21 +72,48 @@ export async function review(request: ReviewRequest, stages: readonly Stage[]): 
 				access: outcome.access,
 				...(outcome.keepPaths === true ? { keepPaths: true } : {}),
 			};
-		} else {
-			return { ...decided, decision: "deny", decidedBy: stage.id, reason: outcome.reason };
+		}
+		if (outcome.outcome === "deny") {
+			return {
+				...decided,
+				decision: "deny",
+				decidedBy: stage.id,
+				reason: outcome.reason,
+				...(failure === undefined ? {} : { failed: true }),
+			};
 		}
 	}
 
-	return { ...decided, decision: "deny", decidedBy: PIPELINE, reason: "No stage decided." };
+	return {
+		...decided,
+		decision: "deny",
+		decidedBy: PIPELINE,
+		reason: ["No stage decided.", ...failures].join(" "),
+		...(failures.length === 0 ? {} : { failed: true }),
+	};
 }
 
-async function outcomeOf(stage: Stage, request: ReviewRequest, context: ReviewContext): Promise<StageOutcome> {
+/** A stage's outcome, with what it threw when the outcome only stands in for a failure. */
+async function outcomeOf(
+	stage: Stage,
+	request: ReviewRequest,
+	context: ReviewContext,
+): Promise<{ outcome: StageOutcome; failure?: string }> {
 	try {
-		return await stage.review(request, context);
+		return { outcome: await stage.review(request, context) };
 	} catch (error) {
-		const message = `The stage failed: ${error instanceof Error ? error.message : String(error)}`;
-		return stage.onError === "deny"
-			? { outcome: "deny", reason: message }
-			: { outcome: "pass", context: { error: message } };
+		const failure = error instanceof Error ? error.message : String(error);
+		const message = `The stage failed: ${failure}`;
+		return {
+			failure,
+			outcome:
+				stage.onError === "deny"
+					? { outcome: "deny", reason: message }
+					: { outcome: "pass", context: { error: message } },
+		};
 	}
+}
+
+function sentence(text: string): string {
+	return /[.!?]$/.test(text) ? text : `${text}.`;
 }

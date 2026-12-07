@@ -1,19 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ReviewRequest } from "./review.ts";
-import { DEFAULT_STAGES } from "../settings.ts";
-import { buildStages, type Prompter } from "./stages.ts";
-
-const PLAIN: ReviewRequest = {
-	id: "req-1",
-	toolCallId: "call-1",
-	command: "npm install",
-	cwd: "/repo",
-	escalation: null,
-};
-const ESCALATED: ReviewRequest = {
-	...PLAIN,
-	escalation: { reason: "needs the registry", access: { network: true, write: ["~/.npm"], read: [] } },
-};
+import { ESCALATED, NO_MODEL, PLAIN } from "./fixtures.ts";
+import type { Prompter } from "./human.ts";
+import { buildStages } from "./stages.ts";
 
 function human(answers: { select?: string; input?: string }) {
 	const asked: { select: string[]; choices: string[][]; input: string[] } = { select: [], choices: [], input: [] };
@@ -28,25 +16,13 @@ function human(answers: { select?: string; input?: string }) {
 			return answers.input;
 		},
 	};
-	const [stage] = buildStages([{ id: "human", type: "human", onError: "deny", contextOnly: false }], prompter);
+	const [stage] = buildStages(
+		[{ id: "human", type: "human", onError: "deny", contextOnly: false }],
+		prompter,
+		NO_MODEL,
+	);
 	return { stage: stage!, asked };
 }
-
-describe("the sandbox-by-default stage", () => {
-	const [stage] = buildStages(DEFAULT_STAGES, undefined);
-
-	it("approves a command nobody escalated to run in the sandbox", async () => {
-		expect(await stage!.review(PLAIN, [])).toEqual({
-			outcome: "approve",
-			access: "sandbox",
-			reason: "no escalation asked",
-		});
-	});
-
-	it("passes an escalation on", async () => {
-		expect(await stage!.review(ESCALATED, [])).toEqual({ outcome: "pass" });
-	});
-});
 
 describe("the human stage", () => {
 	it("asks about one thing on one line", async () => {
@@ -72,6 +48,23 @@ describe("the human stage", () => {
 		]);
 		expect(outcome).toEqual({ outcome: "approve", access: ESCALATED.escalation!.access, reason: "approved by user" });
 		expect(asked.input).toEqual([]);
+	});
+
+	it("puts an earlier stage's opinion or failure in words", async () => {
+		const { stage, asked } = human({ select: "Approve" });
+
+		await stage.review(PLAIN, [
+			{
+				stage: "reviewer",
+				data: { outcome: "deny", reason: "The rule forbids this host.", context: { risk_level: "low" } },
+			},
+			{ stage: "lint", data: { error: "The stage failed: timed out" } },
+		]);
+
+		expect(asked.select[0]!.split("\n").slice(3)).toEqual([
+			"reviewer would deny: The rule forbids this host.",
+			"lint: The stage failed: timed out",
+		]);
 	});
 
 	it("shows what the first five stages left and says how many more left something", async () => {
@@ -157,7 +150,11 @@ describe("the human stage", () => {
 	});
 
 	it("passes when there is no screen to ask on", async () => {
-		const [stage] = buildStages([{ id: "human", type: "human", onError: "deny", contextOnly: false }], undefined);
+		const [stage] = buildStages(
+			[{ id: "human", type: "human", onError: "deny", contextOnly: false }],
+			undefined,
+			NO_MODEL,
+		);
 
 		expect(await stage!.review(ESCALATED, [])).toEqual({ outcome: "pass" });
 	});

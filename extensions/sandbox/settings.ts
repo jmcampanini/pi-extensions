@@ -15,11 +15,38 @@ import { isRecord, isStringArray, parseAccess } from "./access.ts";
 import { type PathMode, type PathRule, type PinnedPath, pinPath, replaceableLink } from "./engine/policy.ts";
 import type { Rule } from "./review/rules.ts";
 
+/** A model as Pi names it, `provider/id` in settings. */
+export interface ModelRef {
+	provider: string;
+	id: string;
+}
+
 export type StageSettings = { id: string; onError: "deny" | "pass"; contextOnly: boolean } & (
 	| { type: "rules"; rules: Rule[] }
 	| { type: "sandbox-by-default" }
 	| { type: "human" }
+	| {
+			type: "model";
+			model: ModelRef;
+			/** Instruction files the reviewer trusts. */
+			files: string[];
+			/** Rules of the user's own that the reviewer follows. */
+			content: string[];
+	  }
 );
+
+export type ModelStageSettings = StageSettings & { type: "model" };
+
+/** The instruction file a model stage reads unless its `files` say otherwise. Many folders have none, which is fine. */
+export const DEFAULT_INSTRUCTION_FILE = "AGENTS.md";
+
+/** Settings that only one stage type takes. */
+const OWN_SETTINGS: Record<string, StageSettings["type"]> = {
+	rules: "rules",
+	model: "model",
+	files: "model",
+	content: "model",
+};
 
 export interface SandboxSettings {
 	/** Whether a sandboxed command reaches the network without asking. */
@@ -211,7 +238,7 @@ function readWithoutWaiting(path: string): string {
 
 function readStage(raw: unknown, index: number, written: Written): StageSettings {
 	const at = `sandbox.stages[${index}]`;
-	const stage = object(raw, at, ["id", "type", "onError", "contextOnly", "rules"]);
+	const stage = object(raw, at, ["id", "type", "onError", "contextOnly", ...Object.keys(OWN_SETTINGS)]);
 
 	const id = stage.id;
 	if (typeof id !== "string" || id.length === 0) throw new Error(`${at}.id must be a non-empty string`);
@@ -223,8 +250,11 @@ function readStage(raw: unknown, index: number, written: Written): StageSettings
 		contextOnly: optional(stage.contextOnly, `${at}.contextOnly`, boolean) ?? false,
 	};
 
-	if (stage.type !== "rules" && stage.rules !== undefined)
-		throw new Error(`${at}.rules belongs only on a "rules" stage`);
+	for (const [key, owner] of Object.entries(OWN_SETTINGS)) {
+		if (stage.type !== owner && stage[key] !== undefined) {
+			throw new Error(`${at}.${key} belongs only on a "${owner}" stage`);
+		}
+	}
 	switch (stage.type) {
 		case "rules":
 			return {
@@ -237,9 +267,27 @@ function readStage(raw: unknown, index: number, written: Written): StageSettings
 		case "sandbox-by-default":
 		case "human":
 			return { ...common, type: stage.type };
+		case "model":
+			return {
+				...common,
+				type: "model",
+				model: readModel(stage.model, `${at}.model`),
+				files: optional(stage.files, `${at}.files`, strings) ?? [DEFAULT_INSTRUCTION_FILE],
+				content: optional(stage.content, `${at}.content`, strings) ?? [],
+			};
 		default:
-			throw new Error(`${at}.type must be "rules", "sandbox-by-default", or "human"`);
+			throw new Error(`${at}.type must be "rules", "sandbox-by-default", "human", or "model"`);
 	}
+}
+
+/** A model id may hold slashes of its own, so the provider ends at the first one. */
+function readModel(raw: unknown, at: string): ModelRef {
+	const [provider, ...rest] = typeof raw === "string" ? raw.split("/") : [];
+	const id = rest.join("/");
+	if (!provider || id === "") {
+		throw new Error(`${at} must name the model that reviews, written provider/id, such as "openai/codex-auto-review"`);
+	}
+	return { provider, id };
 }
 
 function readRule(raw: unknown, at: string, written: Written): Rule {
@@ -300,6 +348,11 @@ function boolean(raw: unknown, at: string): boolean {
 	if (typeof raw !== "boolean") {
 		throw new Error(`${at} must be true or false${typeof raw === "string" ? ", written without quotes" : ""}`);
 	}
+	return raw;
+}
+
+function strings(raw: unknown, at: string): string[] {
+	if (!isStringArray(raw)) throw new Error(`${at} must be an array of strings`);
 	return raw;
 }
 
