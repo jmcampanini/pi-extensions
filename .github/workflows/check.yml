@@ -66,28 +66,12 @@ jobs:
           fi
 
   sandbox-sysbox:
-    name: ${{ matrix.name }}
+    name: sandbox-sysbox-0.6
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    continue-on-error: ${{ matrix.expect == 'informative' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: sandbox-sysbox-0.6
-            sysbox-version: 0.6.7
-            sysbox-sha256: b7ac389e5a19592cadf16e0ca30e40919516128f6e1b7f99e1cb4ff64554172e
-            expect: inherited
-          - name: sandbox-sysbox-0.7 (informative)
-            sysbox-version: 0.7.2
-            sysbox-sha256: 50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
-            expect: informative
-          - name: sandbox-sysbox-0.7, bubblewrap 0.13.1 (informative)
-            sysbox-version: 0.7.2
-            sysbox-sha256: 50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
-            bubblewrap-version: 0.13.1
-            bubblewrap-sha256: 0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d
-            expect: informative
+    env:
+      SYSBOX_VERSION: 0.6.7
+      SYSBOX_SHA256: b7ac389e5a19592cadf16e0ca30e40919516128f6e1b7f99e1cb4ff64554172e
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,9 +85,6 @@ jobs:
         run: mise run install
 
       - name: Install Sysbox
-        env:
-          SYSBOX_VERSION: ${{ matrix.sysbox-version }}
-          SYSBOX_SHA256: ${{ matrix.sysbox-sha256 }}
         run: |
           deb="$RUNNER_TEMP/sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb"
           curl -fsSL -o "$deb" "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VERSION}/sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb"
@@ -111,28 +92,13 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get install -y "$deb"
 
-      - name: Download Bubblewrap source
-        if: ${{ matrix.bubblewrap-version }}
-        env:
-          BUBBLEWRAP_VERSION: ${{ matrix.bubblewrap-version }}
-          BUBBLEWRAP_SHA256: ${{ matrix.bubblewrap-sha256 }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/bwrap"
-          tarball="$RUNNER_TEMP/bwrap/bubblewrap.tar.xz"
-          curl -fsSL -o "$tarball" "https://github.com/containers/bubblewrap/releases/download/v${BUBBLEWRAP_VERSION}/bubblewrap-${BUBBLEWRAP_VERSION}.tar.xz"
-          echo "$BUBBLEWRAP_SHA256  $tarball" | sha256sum -c -
-
       - name: Run the sandbox tests in a Sysbox container
-        env:
-          RUNTIME_VERSION: ${{ matrix.sysbox-version }}
-          EXPECT: ${{ matrix.expect }}
         run: |
-          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/bwrap"
+          mkdir -p "$RUNNER_TEMP/out"
           docker run --rm --runtime=sysbox-runc \
-            -e RUNTIME_VERSION -e EXPECT \
+            -e RUNTIME_VERSION="$SYSBOX_VERSION" \
             -v "$GITHUB_WORKSPACE:/src:ro" \
             -v "$(mise where node):/opt/node:ro" \
-            -v "$RUNNER_TEMP/bwrap:/bwrap:ro" \
             -v "$RUNNER_TEMP/out:/out" \
             ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb \
             bash /src/.github/sysbox/test-in-container.sh
