@@ -33,7 +33,8 @@ const SANDBOX_DESCRIPTION = [
 	"The git folder's `config` and `hooks` and the project's `.pi` folder can be written only with \"full\".",
 	...(ON_MACOS
 		? [
-				'`open`, `osascript`, `pbcopy`, and `pbpaste` fail in the sandbox, and a tool that keeps its login in the keychain, such as `gh`, runs signed out there, so they need "full" too.',
+				'`open`, `osascript`, `pbcopy`, and `pbpaste` fail in the sandbox and need "full" too.',
+				'The keychain is closed in the sandbox, so a tool that keeps its login there, such as `gh`, is signed out and may call its token invalid: what it can do signed out needs only `network`, and what needs the login needs "full".',
 			]
 		: []),
 	"A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.",
