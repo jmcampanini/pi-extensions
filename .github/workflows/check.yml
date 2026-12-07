@@ -62,3 +62,49 @@ jobs:
             echo "check must leave tracked and untracked files unchanged."
             exit 1
           fi
+
+  sandbox-sysbox:
+    name: sandbox-sysbox
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+
+      - name: Install npm packages
+        run: mise run install
+
+      - name: Install Sysbox
+        env:
+          SYSBOX_VERSION: 0.7.2
+          SYSBOX_SHA256: 50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
+        run: |
+          deb="$RUNNER_TEMP/sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb"
+          curl -fsSL -o "$deb" "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VERSION}/sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb"
+          echo "$SYSBOX_SHA256  $deb" | sha256sum -c -
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install -y "$deb"
+
+      - name: Run the sandbox tests in a Sysbox container
+        run: |
+          node_dir=$(mise where node)
+          docker run --rm -i --runtime=sysbox-runc \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v "$node_dir:/opt/node:ro" \
+            ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb \
+            bash -euo pipefail -s <<'EOF'
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends bubblewrap ca-certificates git >/dev/null
+          bwrap --version
+          useradd -m -u 1000 tester
+          cp -a /src /home/tester/repo
+          chown -R tester: /home/tester/repo
+          cd /home/tester/repo
+          runuser -u tester -- env HOME=/home/tester PATH=/opt/node/bin:/usr/bin:/bin SANDBOX_TESTS=required \
+            node_modules/.bin/vitest run extensions/sandbox
+          EOF
