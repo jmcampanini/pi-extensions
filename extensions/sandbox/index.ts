@@ -182,11 +182,18 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		pi.appendEntry(GRANT_ENTRY, { write: opened.write, read: opened.read });
 	};
 
-	/** This machine's sandbox, found the first time it is needed. `bySettings` is what a command gets with no escalation. */
-	const engineFor = (ctx: ExtensionContext, bySettings: SandboxPolicy): Engine | { problem: string } => {
+	/**
+	 * This machine's sandbox, found the first time it is needed. `bySettings` is what a command gets with no
+	 * escalation. Finding one that keeps the host's /proc tells the user so, unless the caller is about to.
+	 */
+	const engineFor = (
+		ctx: ExtensionContext,
+		bySettings: SandboxPolicy,
+		callerTells = false,
+	): Engine | { problem: string } => {
 		if (engine === undefined) {
 			engine = findEngine(bySettings.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
-			if (!("problem" in engine) && engine.proc === "inherited") tell(ctx, HOST_PROC, "info");
+			if (!callerTells && !("problem" in engine) && engine.proc === "inherited") tell(ctx, HOST_PROC, "info");
 		}
 		return engine;
 	};
@@ -214,8 +221,11 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				);
 			}
 
+			const refused = entryOpeningHostProc(bySettings, sandbox);
+			if (refused !== undefined) throw new Error(`Nothing runs, because ${refused}`);
+
 			const byDefault = sandbox.applied(bySettings);
-			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, byDefault, sandbox);
+			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, byDefault);
 			if (asked !== null && asked.access !== "full") {
 				for (const path of asked.access.write) {
 					const problem = whyNotWritable(path, byDefault.readOnly, sandbox);
@@ -418,13 +428,29 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		}
 	});
 
+	/**
+	 * This machine's sandbox and the settings entry it refuses, if any, while the sandbox is on and the settings are
+	 * right. Found here when no command has run yet, so that /sandbox already says what a command will meet.
+	 */
+	const sandboxNow = (ctx: ExtensionContext): { found: Engine | { problem: string }; refused?: string } | undefined => {
+		const settings = on ? settingsFor(ctx) : undefined;
+		if (settings === undefined || "problem" in settings) return undefined;
+		const bySettings = resolvePolicy(settings, kept, placeOf(ctx));
+		const found = engineFor(ctx, bySettings, true);
+		const refused = entryOpeningHostProc(bySettings, found);
+		return { found, ...(refused === undefined ? {} : { refused }) };
+	};
+
 	/** Says whether the sandbox is on, and when it is on with nothing able to run, says that too. */
 	const report = (ctx: ExtensionContext, whenFine: string): void => {
 		const settings = on ? settingsFor(ctx) : undefined;
+		const now = sandboxNow(ctx);
 		if (settings !== undefined && "problem" in settings) {
 			ctx.ui.notify(`The sandbox is on. Nothing runs, because ${settings.problem}`, "error");
-		} else if (on && engine !== undefined && "problem" in engine) {
-			ctx.ui.notify(`The sandbox is on. Nothing runs, because the sandbox cannot start. ${engine.problem}`, "error");
+		} else if (now !== undefined && "problem" in now.found) {
+			ctx.ui.notify(`The sandbox is on. Nothing runs, because the sandbox cannot start. ${now.found.problem}`, "error");
+		} else if (now?.refused !== undefined) {
+			ctx.ui.notify(`The sandbox is on. Nothing runs, because ${now.refused}`, "error");
 		} else {
 			ctx.ui.notify(whenFine, "info");
 		}
@@ -447,8 +473,8 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 	const state = (ctx: ExtensionContext): string => {
 		const beyond = beyondDefaults(ctx);
-		const hostProc =
-			engine !== undefined && !("problem" in engine) && engine.proc === "inherited" ? ` ${HOST_PROC}` : "";
+		const found = sandboxNow(ctx)?.found;
+		const hostProc = found !== undefined && !("problem" in found) && found.proc === "inherited" ? ` ${HOST_PROC}` : "";
 		if (on) return `The sandbox is on. /sandbox off switches it.${hostProc}${beyond}`;
 		return `The sandbox is off. /sandbox on switches it.${beyond === "" ? "" : ` This holds once it is on again.${beyond}`}`;
 	};
@@ -634,7 +660,6 @@ function resolveEscalation(
 	escalation: NonNullable<Static<typeof parameters>["escalation"]>,
 	where: { cwd: string; home: string },
 	byDefault: SandboxPolicy,
-	engine: Engine,
 ): Escalation | null {
 	if (escalation.access === "full") return { reason: escalation.reason, access: "full" };
 
@@ -643,12 +668,7 @@ function resolveEscalation(
 		network: (escalation.access.network ?? false) && !byDefault.network,
 		write: (escalation.access.write ?? [])
 			.map(absolute)
-			.filter(
-				(path) =>
-					modeAt(byDefault.paths, path) !== "write" ||
-					isProtected(path, byDefault.readOnly) ||
-					opensHostProc(path, engine),
-			),
+			.filter((path) => modeAt(byDefault.paths, path) !== "write" || isProtected(path, byDefault.readOnly)),
 		read: (escalation.access.read ?? []).map(absolute).filter((path) => modeAt(byDefault.paths, path) === "deny"),
 	};
 	const nothingNew = !access.network && access.write.length === 0 && access.read.length === 0;
@@ -669,6 +689,13 @@ function whyNotWritable(
 /** Whether the sandbox keeps the host's /proc and opening `path` for writing would make it writable, which no rule may. */
 function opensHostProc(path: string, engine: Engine | { problem: string }): boolean {
 	return !("problem" in engine) && engine.proc === "inherited" && takesInProc(path);
+}
+
+/** Why no command can run, when the settings open a path for writing that `opensHostProc`. Only the user can change that. */
+function entryOpeningHostProc(bySettings: SandboxPolicy, engine: Engine | { problem: string }): string | undefined {
+	const entry = bySettings.paths.find((rule) => rule.mode === "write" && opensHostProc(rule.path, engine));
+	if (entry === undefined) return undefined;
+	return `the settings open ${entry.path} for writing, and that would make /proc writable where the sandbox keeps the host's /proc. Only the user can settle this, by changing that entry of sandbox.paths and running /reload, or by running commands without the sandbox with /sandbox off.`;
 }
 
 /** What the user is told when the sandbox keeps the host's /proc. */

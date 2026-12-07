@@ -279,22 +279,25 @@ describe("the sandbox switch", () => {
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
 	});
 
-	it("reports the state for /sandbox alone, and changes nothing for a word it does not know or the state it is in", async () => {
-		const test = setup({}, {});
-		test.start();
+	it.skipIf(noSandbox)(
+		"reports the state for /sandbox alone, and changes nothing for a word it does not know or the state it is in",
+		async () => {
+			const test = setup({}, {});
+			test.start();
 
-		await test.command("");
-		await test.command("maybe");
-		await test.command(" on ");
+			await test.command("");
+			await test.command("maybe");
+			await test.command(" on ");
 
-		expect(test.notified).toEqual([
-			"info: The sandbox is on. /sandbox off switches it.",
-			"warning: /sandbox takes nothing, on, off, write <path>, read <path>, network, or network on|off, and the sandbox is on now.",
-			"info: The sandbox is already on.",
-		]);
-		expect(test.switches).toEqual([]);
-		expect(test.statuses).toEqual([undefined]);
-	});
+			expect(test.notified).toEqual([
+				"info: The sandbox is on. /sandbox off switches it.",
+				"warning: /sandbox takes nothing, on, off, write <path>, read <path>, network, or network on|off, and the sandbox is on now.",
+				"info: The sandbox is already on.",
+			]);
+			expect(test.switches).toEqual([]);
+			expect(test.statuses).toEqual([undefined]);
+		},
+	);
 
 	it("offers its words while one is being typed, and nothing once it is typed in full", () => {
 		const test = setup({}, {});
@@ -547,18 +550,29 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(result.text).toBe("ro child\nro top\n");
 	});
 
-	it.runIf(hostProc)("refuses a rule that would make the host's /proc writable", async () => {
-		const test = setup({ sandbox: { paths: { "/proc/sys": "write" } } });
+	it.runIf(hostProc).each(["/proc/sys", "/proc"])(
+		"runs nothing while the settings open %s for writing, and says so in /sandbox before any command",
+		async (path) => {
+			const test = setup({ sandbox: { paths: { [path]: "write" } } }, {});
+			test.start();
+			const problem = `Nothing runs, because the settings open ${path} for writing, and that would make /proc writable where the sandbox keeps the host's /proc. Only the user can settle this, by changing that entry of sandbox.paths and running /reload, or by running commands without the sandbox with /sandbox off.`;
 
-		await expect(test.bash({ command: "echo ran" })).rejects.toThrow(
-			"/proc/sys cannot be writable in the sandbox on this machine",
-		);
-	});
+			await test.command("");
+			await expect(
+				test.bash({
+					command: "echo ran",
+					escalation: { reason: "set a kernel switch", access: { write: ["/proc/sys/kernel"] } },
+				}),
+			).rejects.toThrow(problem);
 
-	it.runIf(hostProc).each([{}, { sandbox: { paths: { "/proc": "write" } } }])(
-		"refuses a write grant that takes in the host's /proc before anyone is asked, and runs the next command, with settings %j",
-		async (settings) => {
-			const test = setup(settings, { select: "Approve, and keep the paths for this session" });
+			expect(test.notified).toEqual([`error: The sandbox is on. ${problem}`]);
+		},
+	);
+
+	it.runIf(hostProc)(
+		"refuses a write grant that takes in the host's /proc before anyone is asked, and runs the next command",
+		async () => {
+			const test = setup({}, { select: "Approve, and keep the paths for this session" });
 
 			await expect(
 				test.bash({
@@ -600,6 +614,16 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			`info: ${HOST_PROC}`,
 			`info: The sandbox is on. /sandbox off switches it. ${HOST_PROC}`,
 		]);
+	});
+
+	it.runIf(hostProc)("says in /sandbox that it keeps the host's /proc before any command has run", async () => {
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("");
+		await test.bash({ command: "true" });
+
+		expect(test.machineNotes).toEqual([`info: The sandbox is on. /sandbox off switches it. ${HOST_PROC}`]);
 	});
 
 	it.runIf(process.platform === "darwin")(
