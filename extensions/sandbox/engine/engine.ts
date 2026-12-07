@@ -37,7 +37,7 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 		return {
 			launch: (command, policy, shellPath) => ({
 				file: SEATBELT,
-				args: ["-p", seatbeltProfile({ ...policy, write: [...policy.write, temp] }), ...inShell(command, shellPath)],
+				args: ["-p", seatbeltProfile(withWritable(policy, temp)), ...inShell(command, shellPath)],
 				inputs: [],
 				cleanUp: () => {},
 			}),
@@ -62,7 +62,7 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 	const plan = (policy: SandboxPolicy) =>
 		planBubblewrap({ ...policy, readOnly: [...policy.readOnly, { path: bubblewrap, placeholder: "none" }] }, kindOf);
 
-	const empty = { network: false, write: [], denyRead: [], reopen: [], readOnly: [] };
+	const empty = { network: false, paths: [], readOnly: [] };
 	const trial = spawnSync(bubblewrap, ["--seccomp", "0", ...plan(empty).args, "true"], {
 		input: filter,
 		encoding: "utf8",
@@ -93,6 +93,12 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 			};
 		},
 	};
+}
+
+/** The policy with `path` writable, unless a rule of the policy already says what a command may do there. */
+function withWritable(policy: SandboxPolicy, path: string): SandboxPolicy {
+	if (policy.paths.some((rule) => isInside(path, rule.path))) return policy;
+	return { ...policy, paths: [{ path, mode: "write" }, ...policy.paths] };
 }
 
 function inShell(command: string, shellPath: string | undefined): string[] {

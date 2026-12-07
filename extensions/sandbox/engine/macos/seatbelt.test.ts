@@ -1,37 +1,44 @@
 import { describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./seatbelt.ts";
 
+const HEAD = [
+	"(version 1)",
+	"(allow default)",
+	'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.pasteboard.1"))',
+	"(deny appleevent-send)",
+];
+
 describe("seatbeltProfile", () => {
-	it("denies the network and every write except the write paths", () => {
+	it("denies the network and every write except the writable paths", () => {
 		const profile = seatbeltProfile({
 			network: false,
-			write: ["/repo", "/private/tmp"],
-			denyRead: [],
-			reopen: [],
+			paths: [
+				{ path: "/repo", mode: "write" },
+				{ path: "/private/tmp", mode: "write" },
+			],
 			readOnly: [],
 		});
 
-		expect(profile).toBe(
-			[
-				"(version 1)",
-				"(allow default)",
-				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.pasteboard.1"))',
-				"(deny appleevent-send)",
-				"(deny network*)",
-				"(deny file-write*)",
-				'(allow file-write* (subpath "/dev") (subpath "/repo") (subpath "/private/tmp"))',
-			].join("\n"),
-		);
+		expect(profile.split("\n")).toEqual([
+			...HEAD,
+			"(deny network*)",
+			"(deny file-write*)",
+			'(allow file-write* (subpath "/dev"))',
+			'(allow file-read* (subpath "/repo"))',
+			'(allow file-write* (subpath "/repo"))',
+			'(allow file-read* (subpath "/private/tmp"))',
+			'(allow file-write* (subpath "/private/tmp"))',
+		]);
 	});
 
-	it("puts each exception after the rule it overrides, and the protected paths last", () => {
+	it("names a path after every folder above it, whatever order the rules come in, and the protected paths last", () => {
 		const profile = seatbeltProfile({
 			network: true,
-			write: ["/repo", "/Users/me/.ssh/known_hosts"],
-			denyRead: ["/Users/me/.ssh"],
-			reopen: [
-				{ path: "/Users/me/.ssh/known_hosts", writable: true },
-				{ path: "/Users/me/.ssh/config", writable: false },
+			paths: [
+				{ path: "/Users/me/.ssh/known_hosts", mode: "write" },
+				{ path: "/Users/me/.ssh/config", mode: "read" },
+				{ path: "/Users/me/.ssh", mode: "deny" },
+				{ path: "/repo", mode: "write" },
 			],
 			readOnly: [
 				{ path: "/repo/.pi", placeholder: "folder" },
@@ -39,31 +46,41 @@ describe("seatbeltProfile", () => {
 			],
 		});
 
-		expect(profile).toBe(
-			[
-				"(version 1)",
-				"(allow default)",
-				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.pasteboard.1"))',
-				"(deny appleevent-send)",
-				"(deny file-write*)",
-				'(allow file-write* (subpath "/dev") (subpath "/repo") (subpath "/Users/me/.ssh/known_hosts"))',
-				'(deny file-read* (subpath "/Users/me/.ssh"))',
-				'(deny file-write* (subpath "/Users/me/.ssh"))',
-				'(allow file-read* (subpath "/Users/me/.ssh/known_hosts") (subpath "/Users/me/.ssh/config"))',
-				'(allow file-write* (subpath "/Users/me/.ssh/known_hosts"))',
-				'(deny file-write* (subpath "/repo/.pi"))',
-				'(deny file-write* (subpath "/repo/.git/config"))',
-				'(deny file-write-unlink (literal "/Users/me") (literal "/Users") (literal "/repo") (literal "/repo/.git"))',
-			].join("\n"),
-		);
+		expect(profile.split("\n")).toEqual([
+			...HEAD,
+			"(deny file-write*)",
+			'(allow file-write* (subpath "/dev"))',
+			'(allow file-read* (subpath "/repo"))',
+			'(allow file-write* (subpath "/repo"))',
+			'(deny file-read* (subpath "/Users/me/.ssh"))',
+			'(deny file-write* (subpath "/Users/me/.ssh"))',
+			'(allow file-read* (subpath "/Users/me/.ssh/config"))',
+			'(deny file-write* (subpath "/Users/me/.ssh/config"))',
+			'(allow file-read* (subpath "/Users/me/.ssh/known_hosts"))',
+			'(allow file-write* (subpath "/Users/me/.ssh/known_hosts"))',
+			'(deny file-write* (subpath "/repo/.pi"))',
+			'(deny file-write* (subpath "/repo/.git/config"))',
+			'(deny file-write-unlink (literal "/Users/me") (literal "/Users") (literal "/Users/me/.ssh") (literal "/repo") (literal "/repo/.git"))',
+		]);
+	});
+
+	it("holds in place the folders above a path that can only be read, so moving one cannot make it writable", () => {
+		const profile = seatbeltProfile({
+			network: true,
+			paths: [
+				{ path: "/repo", mode: "write" },
+				{ path: "/repo/third-party/vendor", mode: "read" },
+			],
+			readOnly: [],
+		});
+
+		expect(profile.split("\n").at(-1)).toBe('(deny file-write-unlink (literal "/repo/third-party") (literal "/repo"))');
 	});
 
 	it("leaves a protected folder's exception out of the denial, without allowing anything there", () => {
 		const profile = seatbeltProfile({
 			network: true,
-			write: ["/main/.git"],
-			denyRead: [],
-			reopen: [],
+			paths: [{ path: "/main/.git", mode: "write" }],
 			readOnly: [
 				{ path: "/main/.git/worktrees", placeholder: "folder", except: "/main/.git/worktrees/mine" },
 				{ path: "/main/.git/worktrees/mine/config.worktree", placeholder: "file" },
@@ -78,7 +95,11 @@ describe("seatbeltProfile", () => {
 	});
 
 	it("escapes quotes and backslashes in a path", () => {
-		const profile = seatbeltProfile({ network: true, write: ['/a "b"\\c'], denyRead: [], reopen: [], readOnly: [] });
+		const profile = seatbeltProfile({
+			network: true,
+			paths: [{ path: '/a "b"\\c', mode: "write" }],
+			readOnly: [],
+		});
 
 		expect(profile).toContain('(subpath "/a \\"b\\"\\\\c")');
 	});

@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { isInside, type ProtectedPath, type SandboxPolicy } from "../policy.ts";
+import { isInside, modeAt, type PathRule, type ProtectedPath, type SandboxPolicy, shallowFirst } from "../policy.ts";
 
 export type PathKind = "folder" | "file" | "missing";
 
@@ -9,46 +9,66 @@ export interface BubblewrapPlan {
 	leftovers: { path: string; kind: "file" | "folder" }[];
 }
 
+const OWN_MOUNTS = [
+	{ flag: "--dev", path: "/dev" },
+	{ flag: "--proc", path: "/proc" },
+];
+
 /**
  * Bubblewrap arguments that give a command the reach `policy` describes. The command goes after them.
- * A later mount covers an earlier one, so the order is the precedence.
+ * A later mount covers an earlier one, so every path is mounted after the folders above it.
  */
 export function planBubblewrap(policy: SandboxPolicy, kindOf: (path: string) => PathKind): BubblewrapPlan {
 	const args = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent"];
 	const leftovers: BubblewrapPlan["leftovers"] = [];
 	if (!policy.network) args.push("--unshare-net");
 
-	const protect = ({ path, placeholder, except }: ProtectedPath, exceptWritable: boolean): void => {
-		if (kindOf(path) !== "missing") {
-			args.push("--ro-bind", path, path);
-			if (except !== undefined) args.push(exceptWritable ? "--bind-try" : "--ro-bind-try", except, except);
-		} else if (placeholder !== "none" && kindOf(dirname(path)) === "folder") {
-			// Something empty and read-only in its place, so the command cannot create the path either.
-			args.push(
-				...(placeholder === "folder" ? ["--tmpfs", path, "--remount-ro", path] : ["--ro-bind", "/dev/null", path]),
-			);
-			leftovers.push({ path, kind: placeholder });
-		}
-	};
-
-	for (const path of policy.write) args.push("--bind-try", path, path);
-	for (const kept of policy.readOnly) protect(kept, true);
-
-	for (const path of policy.denyRead) {
+	const hide = (path: string): void => {
 		const kind = kindOf(path);
 		if (kind === "file") args.push("--ro-bind", "/dev/null", path);
 		if (kind === "folder") {
-			const holdsReopened = policy.reopen.some((reopened) => isInside(reopened.path, path));
-			args.push("--perms", holdsReopened ? "0111" : "0000", "--tmpfs", path);
+			const holdsOpened = policy.paths.some(
+				(other) => other.mode !== "deny" && other.path !== path && isInside(other.path, path),
+			);
+			args.push("--perms", holdsOpened ? "0111" : "0000", "--tmpfs", path);
 		}
-	}
-	for (const { path, writable } of policy.reopen) args.push(writable ? "--bind-try" : "--ro-bind-try", path, path);
+	};
 
-	// A reopened folder brings its host contents back, protected paths included.
-	for (const kept of policy.readOnly) {
-		const reopened = policy.reopen.find((candidate) => isInside(kept.path, candidate.path));
-		if (reopened !== undefined) protect(kept, reopened.writable);
-	}
+	const mount = ({ path, mode }: PathRule): void => {
+		if (mode === "deny") return hide(path);
+		// The sandbox has its own /dev and /proc, and the host's must never take their place.
+		if (OWN_MOUNTS.some((own) => own.path === path)) return;
+
+		args.push(mode === "write" ? "--bind-try" : "--ro-bind-try", path, path);
+		for (const own of OWN_MOUNTS) if (isInside(own.path, path)) args.push(own.flag, own.path);
+	};
+
+	const protect = ({ path, placeholder, except }: ProtectedPath): void => {
+		if (kindOf(path) === "missing") {
+			const creatable = kindOf(dirname(path)) === "folder" && modeAt(policy.paths, dirname(path)) === "write";
+			if (placeholder !== "none" && creatable) {
+				// Something empty and read-only in its place, so the command cannot create the path either.
+				args.push(
+					...(placeholder === "folder" ? ["--tmpfs", path, "--remount-ro", path] : ["--ro-bind", "/dev/null", path]),
+				);
+				leftovers.push({ path, kind: placeholder });
+			}
+			return;
+		}
+		// A hidden path has nothing left to protect, and binding it would bring its contents back.
+		if (modeAt(policy.paths, path) === "deny") return;
+
+		args.push("--ro-bind", path, path);
+		if (except !== undefined) {
+			args.push(modeAt(policy.paths, except) === "write" ? "--bind-try" : "--ro-bind-try", except, except);
+		}
+	};
+
+	const steps = shallowFirst([
+		...policy.paths.map((rule) => ({ path: rule.path, apply: () => mount(rule) })),
+		...policy.readOnly.map((kept) => ({ path: kept.path, apply: () => protect(kept) })),
+	]);
+	for (const step of steps) step.apply();
 
 	return { args, leftovers };
 }

@@ -10,6 +10,7 @@ export interface Prompter {
 }
 
 const APPROVE = "Approve";
+const APPROVE_AND_KEEP = "Approve, and keep the paths for this session";
 const DENY = "Deny";
 
 /** Builds the pipeline settings describe. Pass no prompter when there is no screen to ask on. */
@@ -50,8 +51,12 @@ async function askHuman(prompter: Prompter, request: ReviewRequest, context: Rev
 		...(hiddenNotes > 0 ? [`… ${hiddenNotes} more notes from earlier stages not shown here`] : []),
 	].join("\n");
 
-	const choice = await prompter.select(question, [APPROVE, DENY]);
+	const namesPaths = typeof access === "object" && access.write.length + access.read.length > 0;
+	const choice = await prompter.select(question, namesPaths ? [APPROVE, APPROVE_AND_KEEP, DENY] : [APPROVE, DENY]);
 	if (choice === APPROVE) return { outcome: "approve", access, reason: "approved by user" };
+	if (choice === APPROVE_AND_KEEP) {
+		return { outcome: "approve", access, reason: "approved by user for the session", keepPaths: true };
+	}
 	if (choice === undefined) return { outcome: "deny", reason: "The user dismissed the question." };
 
 	const note = await prompter.input("Tell the model why (optional)");
