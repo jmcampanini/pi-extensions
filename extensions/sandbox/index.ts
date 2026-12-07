@@ -13,10 +13,26 @@ import {
 import { type Static, Type } from "typebox";
 import { type Engine, findEngine } from "./engine/engine.ts";
 import { sandboxBlockHint } from "./hint.ts";
-import { absolutePath, isInside, type ProtectedPath, resolvePolicy } from "./engine/policy.ts";
+import type { SpecificAccess } from "./access.ts";
+import {
+	absolutePath,
+	isInside,
+	isProtected,
+	modeAt,
+	type ProtectedPath,
+	redirected,
+	resolvePolicy,
+	type SandboxPolicy,
+} from "./engine/policy.ts";
 import { type Escalation, PIPELINE, review } from "./review/review.ts";
 import { run } from "./engine/run.ts";
-import { readSandboxSettings, type SandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
+import {
+	missingPaths,
+	readSandboxSettings,
+	type SandboxSettings,
+	sandboxEnabled,
+	settingsFileProblem,
+} from "./settings.ts";
 import { buildStages, type Prompter } from "./review/stages.ts";
 
 /** Custom session entry that records each decision with the context the stages left. */
@@ -25,10 +41,18 @@ export const DECISION_ENTRY = "sandbox-decision";
 /** Custom session entry that records each time the user switches the sandbox on or off with /sandbox. */
 export const SWITCH_ENTRY = "sandbox-switch";
 
+/** Custom session entry that records the paths the user opened for the rest of the session. */
+export const GRANT_ENTRY = "sandbox-grant";
+
+/** Custom session entry that records each time the user switches the network on or off with /sandbox network. */
+export const NETWORK_ENTRY = "sandbox-network";
+
+const COMMAND_WORDS = ["on", "off", "write", "read", "network", "network off", "network on"];
+
 const ON_MACOS = process.platform === "darwin";
 
 const SANDBOX_DESCRIPTION = [
-	`Commands run inside a sandbox. Unless the user's settings say otherwise, a sandboxed command has no network access, can write only inside the working directory, the repository's git folder, and ${ON_MACOS ? "/tmp and $TMPDIR" : "/tmp"}, and cannot read some credential folders.`,
+	`Commands run inside a sandbox. Unless the user's settings say otherwise, a sandboxed command has no network access, can write only inside the working directory, the repository's git folder, and ${ON_MACOS ? "/tmp and $TMPDIR" : "/tmp"}, and cannot read some credential files and folders.`,
 	`To run a command the sandbox would block, send \`escalation\` with a \`reason\` and the \`access\` it needs. Ask for specific access where you can: \`network\`, \`write\` paths, and \`read\` paths${ON_MACOS ? "" : ", where every write path must already exist"}. Ask for "full" only when the command cannot work inside a sandbox at all.`,
 	"The git folder's `config` and `hooks` and the project's `.pi` folder can be written only with \"full\".",
 	...(ON_MACOS
@@ -62,7 +86,11 @@ const parameters = Type.Object({
 									description: ON_MACOS ? "Paths to make writable" : "Existing paths to make writable",
 								}),
 							),
-							read: Type.Optional(Type.Array(Type.String(), { description: "Hidden paths to make readable" })),
+							read: Type.Optional(
+								Type.Array(Type.String(), {
+									description: "Hidden paths to make readable. A write path does not open a hidden path inside it.",
+								}),
+							),
 						},
 						{ description: "Stay in the sandbox with these additions" },
 					),
@@ -77,14 +105,15 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	const piBash = createBashToolDefinition(process.cwd());
 	let engine: Engine | { problem: string } | undefined;
 
-	// Pi loads its settings files once for each time it loads this extension, so what was wrong with a file then
-	// stays wrong until the next /reload, even after the file is fixed on disk.
-	let files: { problem: string | undefined } | undefined;
-	const settingsFor = (ctx: { cwd: string; isProjectTrusted(): boolean }): SandboxSettings | { problem: string } => {
-		files ??= { problem: settingsFileProblem(settingsFiles(ctx)) };
-		if (files.problem !== undefined) return { problem: `${files.problem}. Fix the file, then run /reload.` };
+	// Pi loads its settings once for each time it loads this extension, so they are read once here as well. What
+	// was wrong then stays wrong until the next /reload, even after a file is fixed on disk, and a path the
+	// settings name keeps the place it led to then, however a command rearranges links afterwards.
+	let loaded: SandboxSettings | { problem: string } | undefined;
+	const load = (ctx: { cwd: string; isProjectTrusted(): boolean }): SandboxSettings | { problem: string } => {
+		const problem = settingsFileProblem(settingsFiles(ctx));
+		if (problem !== undefined) return { problem: `${problem}. Fix the file, then run /reload.` };
 		try {
-			return readSandboxSettings(pi.getSettings() as Record<string, unknown>);
+			return readSandboxSettings(pi.getSettings() as Record<string, unknown>, placeOf(ctx));
 		} catch (error) {
 			const wrong = error instanceof Error ? error.message : String(error);
 			return {
@@ -92,10 +121,27 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			};
 		}
 	};
+	const settingsFor = (ctx: { cwd: string; isProjectTrusted(): boolean }): SandboxSettings | { problem: string } => {
+		loaded ??= load(ctx);
+		return "problem" in loaded || sessionNetwork === undefined ? loaded : { ...loaded, network: sessionNetwork };
+	};
 
 	// The `enabled` setting and /sandbox move this switch. Every call reads it as the call starts, because Pi can
 	// still be holding the tool it was given before a switch.
 	let on = true;
+
+	/** The network as /sandbox network switched it for this session, or undefined while the settings decide. */
+	let sessionNetwork: boolean | undefined;
+	/** The paths opened for the session with /sandbox write, /sandbox read, or an approval kept for the session. */
+	let kept: SpecificAccess = { network: false, write: [], read: [] };
+	const keep = (opened: Pick<SpecificAccess, "write" | "read">): void => {
+		kept = {
+			network: false,
+			write: [...new Set([...kept.write, ...opened.write])],
+			read: [...new Set([...kept.read, ...opened.read])],
+		};
+		pi.appendEntry(GRANT_ENTRY, { write: opened.write, read: opened.read });
+	};
 
 	const sandboxedBash = defineTool({
 		...piBash,
@@ -111,19 +157,31 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 			const settings = settingsFor(ctx);
 			if ("problem" in settings) throw new Error(`Nothing runs, because ${settings.problem}`);
-			const where = { cwd: ctx.cwd, home: homedir() };
-			const byDefault = resolvePolicy(settings, "sandbox", where);
-			engine ??= findEngine(byDefault.write);
+			const where = placeOf(ctx);
+			const bySettings = resolvePolicy(settings, kept, where);
+			engine ??= findEngine(bySettings.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
 			if ("problem" in engine) {
 				throw new Error(
 					`Nothing runs, because the sandbox cannot start. ${engine.problem} The user can run commands without it with /sandbox off.`,
 				);
 			}
 
-			const asked = escalation === undefined ? null : resolveEscalation(escalation, where);
+			const byDefault = engine.applied(bySettings);
+			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, byDefault);
 			if (asked !== null && asked.access !== "full") {
-				const problem = writeGrantProblem(asked.access.write, byDefault.readOnly);
-				if (problem !== undefined) throw new Error(problem);
+				for (const path of asked.access.write) {
+					const problem = whyNotWritable(path, byDefault.readOnly);
+					if (problem === "missing") {
+						throw new Error(
+							`The write path ${path} does not exist, and the sandbox can open only paths that do. Ask for a folder that exists.`,
+						);
+					}
+					if (problem === "protected") {
+						throw new Error(
+							`The write path ${path} stays read-only in the sandbox whatever is granted. Ask for "full" access if the command must write there.`,
+						);
+					}
+				}
 			}
 
 			const dismissedBy = signal === undefined ? {} : { signal };
@@ -147,9 +205,20 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			if (decision.access === "full") {
 				return bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, call, signal, onUpdate, ctx);
 			}
+			const keptNow = decision.keepPaths === true && decision.access !== "sandbox" ? decision.access : undefined;
+			if (keptNow !== undefined) keep(keptNow);
 
 			const { shellPath, commandPrefix } = shellOptions(pi);
-			const policy = resolvePolicy(settings, decision.access, where);
+			const policy = resolvePolicy(settings, withKept(kept, decision.access), where);
+			const moved = redirected([
+				...settings.pins,
+				...[...kept.write, ...kept.read].map((path) => ({ spelled: path, path })),
+			]);
+			if (moved !== undefined) {
+				throw new Error(
+					`Nothing runs, because ${moved.path} now leads to ${moved.to}, and that is not where it led when the sandbox was set up. Only the user can settle this, by undoing the change or by naming ${moved.to} in the settings.`,
+				);
+			}
 			const sandbox = engine;
 			const sandboxed = createBashToolDefinition(ctx.cwd, {
 				...(commandPrefix === undefined ? {} : { commandPrefix }),
@@ -168,7 +237,16 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 			// The switch may have gone off while the command ran, and then there is no escalation to send.
 			const hint = result.isError && on ? sandboxBlockHint(textOf(result.content), policy) : undefined;
-			return hint === undefined ? result : { ...result, content: [...result.content, { type: "text", text: hint }] };
+			const notes: string[] = [];
+			if (keptNow !== undefined) {
+				notes.push(
+					`The user keeps these paths open for the rest of this session, so later commands need no escalation for them:${listed(
+						[...keptNow.write.map((path) => `write ${path}`), ...keptNow.read.map((path) => `read ${path}`)],
+					)}`,
+				);
+			}
+			if (hint !== undefined) notes.push(hint);
+			return { ...result, content: [...result.content, ...notes.map((text) => ({ type: "text" as const, text }))] };
 		},
 	});
 
@@ -182,10 +260,16 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			sandboxedBash.execute(toolCallId, params, signal, onUpdate, ctx),
 	});
 
+	const showStatus = (ctx: ExtensionContext): void => {
+		const settings = settingsFor(ctx);
+		const network = !("problem" in settings) && settings.network;
+		ctx.ui.setStatus("sandbox", on ? (network ? "sandbox network on" : undefined) : "sandbox off");
+	};
+
 	const switchTo = (next: boolean, ctx: ExtensionContext): void => {
 		on = next;
 		pi.registerTool(on ? sandboxedBash : plainBash);
-		ctx.ui.setStatus("sandbox", on ? undefined : "sandbox off");
+		showStatus(ctx);
 	};
 
 	// A host can start one loaded copy of the extension more than once. Only the first start reads the setting,
@@ -209,6 +293,17 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				"warning",
 			);
 		}
+		if ("problem" in settings) return;
+
+		const missing = missingPaths(pi.getSettings() as Record<string, unknown>, placeOf(ctx));
+		if (missing.length > 0) {
+			ctx.ui.notify(
+				`These sandbox.paths entries name a path that does not exist, so check their spelling:${listed(missing)}${
+					process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
+				}`,
+				"info",
+			);
+		}
 	});
 
 	/** Says whether the sandbox is on, and when it is on with nothing able to run, says that too. */
@@ -223,26 +318,148 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		}
 	};
 
+	/** What the session added on top of the settings, as text that follows the state of the switch. */
+	const sessionAdded = (): string =>
+		[
+			...(sessionNetwork === undefined ? [] : [` The network is ${sessionNetwork ? "on" : "off"} for this session.`]),
+			...(kept.write.length > 0 ? [`\nThis session can also write:${listed(kept.write)}`] : []),
+			...(kept.read.length > 0 ? [`\nThis session can also read:${listed(kept.read)}`] : []),
+		].join("");
+
+	/** What a sandboxed command has beyond the defaults while the sandbox is on: the network and what the session added. */
+	const beyondDefaults = (ctx: ExtensionContext): string => {
+		const settings = settingsFor(ctx);
+		const bySettings = sessionNetwork === undefined && !("problem" in settings) && settings.network;
+		return `${bySettings ? " The network is on, as the settings say." : ""}${sessionAdded()}`;
+	};
+
+	const state = (ctx: ExtensionContext): string => {
+		const beyond = beyondDefaults(ctx);
+		if (on) return `The sandbox is on. /sandbox off switches it.${beyond}`;
+		return `The sandbox is off. /sandbox on switches it.${beyond === "" ? "" : ` This holds once it is on again.${beyond}`}`;
+	};
+
+	const whileOff = (): string => (on ? "" : " The sandbox is off now, so this counts once it is on again.");
+
+	const openPath = (mode: "write" | "read", asked: string, ctx: ExtensionContext): void => {
+		if (asked === "") {
+			const example = mode === "write" ? "~/.cache/pip" : "~/.ssh/known_hosts";
+			ctx.ui.notify(`/sandbox ${mode} takes a path, as in /sandbox ${mode} ${example}.`, "warning");
+			return;
+		}
+		const settings = settingsFor(ctx);
+		if ("problem" in settings) {
+			ctx.ui.notify(`Nothing changed, because ${settings.problem}`, "error");
+			return;
+		}
+
+		const where = placeOf(ctx);
+		const path = absolutePath(asked, where);
+		const now = resolvePolicy(settings, kept, where);
+		const problem = mode === "write" ? whyNotWritable(path, now.readOnly) : undefined;
+		const reach = modeAt(now.paths, path);
+		const exists = existsSync(path);
+		if (problem === "protected") {
+			ctx.ui.notify(
+				`${path} stays read-only in the sandbox whatever is opened. Only a command run with no sandbox can write there.`,
+				"warning",
+			);
+		} else if (problem === "missing") {
+			ctx.ui.notify(
+				`${path} does not exist, and the sandbox can open only paths that do, so nothing was opened.`,
+				"warning",
+			);
+		} else if (mode === "read" && !exists) {
+			ctx.ui.notify(`${path} does not exist, so nothing was opened.`, "warning");
+		} else if (reach === "write" || reach === mode) {
+			ctx.ui.notify(
+				`Sandboxed commands can already ${mode} ${path}.${exists ? "" : " It does not exist yet."}`,
+				"info",
+			);
+		} else {
+			keep({ write: [], read: [], [mode]: [path] });
+			const holdsHome = mode === "write" && isInside(where.home, path);
+			ctx.ui.notify(
+				`Sandboxed commands can ${mode} ${path} for the rest of this session.${
+					holdsHome
+						? " That takes in your home folder, with the files that run when a shell starts. A restart, /reload, /new, or /resume returns the session to what the settings say."
+						: ""
+				}${exists ? "" : " It does not exist yet, so a command can create it."}${whileOff()}`,
+				holdsHome ? "warning" : "info",
+			);
+		}
+	};
+
+	const switchNetwork = (word: string, ctx: ExtensionContext): void => {
+		const settings = settingsFor(ctx);
+		if ("problem" in settings) {
+			ctx.ui.notify(`Nothing changed, because ${settings.problem}`, "error");
+			return;
+		}
+
+		const network = settings.network ? "on" : "off";
+		if (word === "") {
+			ctx.ui.notify(
+				`The network is ${network} for sandboxed commands. /sandbox network ${settings.network ? "off" : "on"} switches it for this session.${
+					on ? "" : " The sandbox is off now, so bash commands reach the network whatever this says."
+				}`,
+				"info",
+			);
+		} else if (word !== "on" && word !== "off") {
+			ctx.ui.notify(`/sandbox network takes on or off, and the network is ${network} now.`, "warning");
+		} else if (word === network) {
+			ctx.ui.notify(`The network is already ${word} for sandboxed commands.`, "info");
+		} else {
+			sessionNetwork = word === "on";
+			pi.appendEntry(NETWORK_ENTRY, { on: sessionNetwork });
+			showStatus(ctx);
+			if (sessionNetwork) {
+				ctx.ui.notify(
+					`The network is on for this session. Every sandboxed command can reach it, and nothing asks first. /sandbox network off switches it back, and a restart, /reload, /new, or /resume returns it to what the settings say.${whileOff()}`,
+					"warning",
+				);
+			} else {
+				ctx.ui.notify(
+					`The network is off by default for this session.${on ? " A command can still reach it through an approval rule or an approved escalation." : whileOff()}`,
+					"info",
+				);
+			}
+		}
+	};
+
 	pi.registerCommand("sandbox", {
-		description: "Switch the sandbox for bash commands on or off for this session",
+		description: "Switch the sandbox for bash commands, or open a path or the network, for this session",
 		getArgumentCompletions: (prefix) => {
-			// A word typed in full is offered no more, or Enter would only accept the offer and a second would send it.
-			const words = ["on", "off"].filter((word) => word.startsWith(prefix) && word !== prefix);
-			return words.length > 0 ? words.map((word) => ({ value: word, label: word })) : null;
+			// A command typed in full, with or without a space after it, is offered nothing more, or Enter would
+			// take an offer where it should send the command, and `/sandbox network` would become one that
+			// switches the network.
+			if (COMMAND_WORDS.includes(prefix.trimEnd())) return null;
+			const words = COMMAND_WORDS.filter((word) => word.startsWith(prefix));
+			const takesPath = (word: string): boolean => word === "write" || word === "read";
+			return words.length > 0
+				? words.map((word) => ({ value: takesPath(word) ? `${word} ` : word, label: word }))
+				: null;
 		},
 		handler: async (args, ctx) => {
-			const word = args.trim();
-			const state = on ? "on" : "off";
+			const [, typed = "", rest = ""] = /^(\S*)\s*(.*)$/s.exec(args.trim()) ?? [];
+			const word = typed.toLowerCase();
 			if (word === "") {
-				report(ctx, `The sandbox is ${state}. /sandbox ${on ? "off" : "on"} switches it.`);
-			} else if (word !== "on" && word !== "off") {
-				ctx.ui.notify(`/sandbox takes on or off, and the sandbox is ${state} now.`, "warning");
-			} else if (word === state) {
+				report(ctx, state(ctx));
+			} else if (word === "write" || word === "read") {
+				openPath(word, unquoted(rest), ctx);
+			} else if (word === "network") {
+				switchNetwork(rest.toLowerCase(), ctx);
+			} else if ((word !== "on" && word !== "off") || rest !== "") {
+				ctx.ui.notify(
+					`/sandbox takes nothing, on, off, write <path>, read <path>, network, or network on|off, and the sandbox is ${on ? "on" : "off"} now.`,
+					"warning",
+				);
+			} else if (word === (on ? "on" : "off")) {
 				report(ctx, `The sandbox is already ${word}.`);
 			} else {
 				switchTo(word === "on", ctx);
 				pi.appendEntry(SWITCH_ENTRY, { on });
-				if (on) report(ctx, "The sandbox is on.");
+				if (on) report(ctx, `The sandbox is on.${beyondDefaults(ctx)}`);
 				else {
 					ctx.ui.notify(
 						"The sandbox is off. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it back on, and a restart, /reload, /new, or /resume returns it to what the settings say.",
@@ -252,6 +469,26 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			}
 		},
 	});
+}
+
+/** Paths one to a line, since a path can hold a space or a comma itself. */
+function listed(paths: readonly string[]): string {
+	return paths.map((path) => `\n  ${path}`).join("");
+}
+
+/** The path as it was typed, without the pair of quotes people put around one that holds a space. */
+function unquoted(text: string): string {
+	return /^(["'])(.*)\1$/s.exec(text)?.[2] ?? text;
+}
+
+function placeOf(ctx: { cwd: string }): { cwd: string; home: string } {
+	return { cwd: ctx.cwd, home: homedir() };
+}
+
+/** The access a command runs with once the paths kept for the session are added to what it was approved for. */
+function withKept(kept: SpecificAccess, access: "sandbox" | SpecificAccess): SpecificAccess {
+	if (access === "sandbox") return kept;
+	return { network: access.network, write: [...kept.write, ...access.write], read: [...kept.read, ...access.read] };
 }
 
 /** Pi's own bash tool for this folder, as Pi builds it from the user's settings. */
@@ -269,38 +506,34 @@ function shellOptions(pi: ExtensionAPI): { shellPath?: string; commandPrefix?: s
 	};
 }
 
-/** The model's escalation as reviewers read it: what the model left out is filled in, and every path is absolute. */
+/**
+ * The model's escalation as reviewers read it: every path is absolute, and what `byDefault` gives, the sandbox a
+ * command gets without asking, is left out, so reviewers see only what is new. An escalation with nothing new is
+ * none at all, and the command is then reviewed exactly as if the model had sent it without one.
+ */
 function resolveEscalation(
 	escalation: NonNullable<Static<typeof parameters>["escalation"]>,
 	where: { cwd: string; home: string },
-): Escalation {
+	byDefault: SandboxPolicy,
+): Escalation | null {
 	if (escalation.access === "full") return { reason: escalation.reason, access: "full" };
 
 	const absolute = (path: string): string => absolutePath(path, where);
-	return {
-		reason: escalation.reason,
-		access: {
-			network: escalation.access.network ?? false,
-			write: (escalation.access.write ?? []).map(absolute),
-			read: (escalation.access.read ?? []).map(absolute),
-		},
+	const access = {
+		network: (escalation.access.network ?? false) && !byDefault.network,
+		write: (escalation.access.write ?? [])
+			.map(absolute)
+			.filter((path) => modeAt(byDefault.paths, path) !== "write" || isProtected(path, byDefault.readOnly)),
+		read: (escalation.access.read ?? []).map(absolute).filter((path) => modeAt(byDefault.paths, path) === "deny"),
 	};
+	const nothingNew = !access.network && access.write.length === 0 && access.read.length === 0;
+	return nothingNew ? null : { reason: escalation.reason, access };
 }
 
-/** Why a write grant could not do what it asks for, known before anyone is asked to approve it. */
-function writeGrantProblem(paths: readonly string[], readOnly: readonly ProtectedPath[]): string | undefined {
-	for (const path of paths) {
-		if (process.platform === "linux" && !existsSync(path)) {
-			return `The write path ${path} does not exist, and the sandbox can open only paths that do. Ask for a folder that exists.`;
-		}
-		const keptReadOnly = readOnly.some(
-			(kept) => isInside(path, kept.path) && !(kept.except !== undefined && isInside(path, kept.except)),
-		);
-		if (keptReadOnly) {
-			return `The write path ${path} stays read-only in the sandbox whatever is granted. Ask for "full" access if the command must write there.`;
-		}
-	}
-	return undefined;
+/** Why opening `path` for writing could not do what it asks for, known before anyone is asked to approve it. */
+function whyNotWritable(path: string, readOnly: readonly ProtectedPath[]): "missing" | "protected" | undefined {
+	if (process.platform === "linux" && !existsSync(path)) return "missing";
+	return isProtected(path, readOnly) ? "protected" : undefined;
 }
 
 /** The settings files Pi loads here. It leaves out the project's file until the user trusts the project. */

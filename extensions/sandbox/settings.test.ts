@@ -1,41 +1,150 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_SANDBOX_SETTINGS, readSandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { missingPaths, readSandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
 
 describe("readSandboxSettings", () => {
-	it("returns the defaults when there is no sandbox section", () => {
-		expect(readSandboxSettings({})).toEqual({
-			network: false,
-			write: [".", "/tmp"],
-			denyRead: ["~/.ssh", "~/.aws", "~/.gnupg"],
-			stages: [
-				{ id: "sandbox-by-default", type: "sandbox-by-default", onError: "deny", contextOnly: false },
-				{ id: "human", type: "human", onError: "deny", contextOnly: false },
-			],
-		});
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-settings-where-")));
+	const home = join(root, "home");
+	const cwd = join(root, "project");
+	const read = (settings: Record<string, unknown>) => readSandboxSettings(settings, { cwd, home });
+
+	const same = (path: string) => ({ spelled: path, path });
+	const DEFAULTS = {
+		network: false,
+		paths: [
+			{ path: cwd, mode: "write" },
+			{ path: realpathSync("/tmp"), mode: "write" },
+			{ path: join(home, ".ssh"), mode: "deny" },
+			{ path: join(home, ".aws"), mode: "deny" },
+			{ path: join(home, ".gnupg"), mode: "deny" },
+			{ path: join(root, "agent/auth.json"), mode: "deny" },
+			{ path: join(home, ".config/gh/hosts.yml"), mode: "deny" },
+		],
+		pins: [
+			same(cwd),
+			{ spelled: "/tmp", path: realpathSync("/tmp") },
+			same(join(home, ".ssh")),
+			same(join(home, ".aws")),
+			same(join(home, ".gnupg")),
+			same(join(root, "agent/auth.json")),
+			same(join(home, ".config/gh/hosts.yml")),
+		],
+		stages: [
+			{ id: "sandbox-by-default", type: "sandbox-by-default", onError: "deny", contextOnly: false },
+			{ id: "human", type: "human", onError: "deny", contextOnly: false },
+		],
+	};
+
+	beforeAll(() => {
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"));
+		mkdirSync(cwd);
+		mkdirSync(home);
+		mkdirSync(join(root, "elsewhere"));
+		symlinkSync(join(root, "elsewhere"), join(cwd, "linked"));
+		symlinkSync(join(root, "elsewhere"), join(home, ".cache"));
+	});
+	afterAll(() => {
+		vi.unstubAllEnvs();
+		rmSync(root, { recursive: true });
+	});
+
+	it("returns the defaults when there is no sandbox section, with Pi's own keys among the hidden paths", () => {
+		expect(read({})).toEqual(DEFAULTS);
 	});
 
 	it("takes the switch without changing anything else", () => {
-		expect(readSandboxSettings({ sandbox: { enabled: false } })).toEqual(DEFAULT_SANDBOX_SETTINGS);
+		expect(read({ sandbox: { enabled: false } })).toEqual(DEFAULTS);
 	});
 
 	it("keeps the default for each field the section leaves out", () => {
-		expect(readSandboxSettings({ sandbox: { network: true } })).toEqual({ ...DEFAULT_SANDBOX_SETTINGS, network: true });
+		expect(read({ sandbox: { network: true } })).toEqual({ ...DEFAULTS, network: true });
 	});
 
-	it("reads stages and fills in what a stage or rule leaves out", () => {
-		const settings = readSandboxSettings({
+	it("adds the paths the user names to the defaults, and lets one change a default however it is spelled", () => {
+		const settings = read({
 			sandbox: {
-				denyRead: ["~/.ssh"],
+				paths: {
+					"~/.npm": "write",
+					"../shared": "write",
+					[join(home, ".ssh")]: "read",
+					"/tmp": "read",
+					"~/.kube": "deny",
+					[join(home, ".kube")]: "deny",
+				},
+			},
+		});
+
+		expect(settings.paths).toEqual([
+			{ path: cwd, mode: "write" },
+			{ path: realpathSync("/tmp"), mode: "read" },
+			{ path: join(home, ".ssh"), mode: "read" },
+			{ path: join(home, ".aws"), mode: "deny" },
+			{ path: join(home, ".gnupg"), mode: "deny" },
+			{ path: join(root, "agent/auth.json"), mode: "deny" },
+			{ path: join(home, ".config/gh/hosts.yml"), mode: "deny" },
+			{ path: join(home, ".npm"), mode: "write" },
+			{ path: join(root, "shared"), mode: "write" },
+			{ path: join(home, ".kube"), mode: "deny" },
+		]);
+	});
+
+	it("takes a folder written with a trailing slash as the folder", () => {
+		expect(read({ sandbox: { paths: { "~/.npm/": "write" } } }).paths.at(-1)).toEqual({
+			path: join(home, ".npm"),
+			mode: "write",
+		});
+	});
+
+	it("takes a built-in entry that leads through a replaceable link only once the user names the place it leads to", () => {
+		const linkedHome = join(root, "linked-home");
+		mkdirSync(join(root, "dotfiles/gnupg"), { recursive: true });
+		mkdirSync(linkedHome);
+		symlinkSync(join(root, "dotfiles/gnupg"), join(linkedHome, ".gnupg"));
+		const where = { cwd, home: linkedHome };
+
+		expect(() => readSandboxSettings({}, where)).toThrow(
+			`the built-in entry for ~/.gnupg leads through the link ${join(linkedHome, ".gnupg")}, which a command could point somewhere else; add an entry for ${join(root, "dotfiles/gnupg")} to sandbox.paths to say that this is the place it means`,
+		);
+
+		const vouched = readSandboxSettings({ sandbox: { paths: { [join(root, "dotfiles/gnupg")]: "deny" } } }, where);
+		expect(vouched.paths.filter((rule) => rule.path.includes("gnupg"))).toEqual([
+			{ path: join(root, "dotfiles/gnupg"), mode: "deny" },
+		]);
+	});
+
+	it("asks for a built-in entry's link to be repaired when it points at nothing, since there is no place to name", () => {
+		const brokenHome = join(root, "broken-home");
+		mkdirSync(brokenHome);
+		symlinkSync(join(root, "nowhere"), join(brokenHome, ".aws"));
+
+		expect(() => readSandboxSettings({}, { cwd, home: brokenHome })).toThrow(
+			`the built-in entry for ~/.aws leads through the link ${join(brokenHome, ".aws")}, which points at nothing; repair the link or remove it`,
+		);
+
+		const chainedHome = join(root, "chained-home");
+		mkdirSync(join(root, "real-config/gh"), { recursive: true });
+		mkdirSync(chainedHome);
+		symlinkSync(join(root, "real-config"), join(chainedHome, ".config"));
+		symlinkSync(join(root, "nowhere"), join(root, "real-config/gh/hosts.yml"));
+
+		expect(() => readSandboxSettings({}, { cwd, home: chainedHome })).toThrow(
+			`the built-in entry for ~/.config/gh/hosts.yml leads through the link ${join(root, "real-config/gh/hosts.yml")}, which points at nothing; repair the link or remove it`,
+		);
+	});
+
+	it("reads stages, fills in what a stage or rule leaves out, and makes the paths a rule grants absolute", () => {
+		const settings = read({
+			sandbox: {
 				stages: [
 					{
 						id: "my-rules",
 						type: "rules",
 						rules: [
 							{ words: ["gh", "pr", "view"], outcome: "approve", access: { network: true } },
+							{ words: ["npm", "ci"], outcome: "approve", access: { write: ["~/.npm"], read: ["../tokens"] } },
 							{ words: ["git", "push"], outcome: "approve" },
 							{ words: ["git", "push", "--force"], outcome: "deny", reason: "Use --force-with-lease." },
 							{ words: ["rm", "-rf", "/"], outcome: "deny" },
@@ -48,28 +157,28 @@ describe("readSandboxSettings", () => {
 			},
 		});
 
-		expect(settings).toEqual({
-			network: false,
-			write: [".", "/tmp"],
-			denyRead: ["~/.ssh"],
-			stages: [
-				{
-					id: "my-rules",
-					type: "rules",
-					onError: "deny",
-					contextOnly: false,
-					rules: [
-						{ words: ["gh", "pr", "view"], outcome: "approve", access: { network: true, write: [], read: [] } },
-						{ words: ["git", "push"], outcome: "approve", access: "full" },
-						{ words: ["git", "push", "--force"], outcome: "deny", reason: "Use --force-with-lease." },
-						{ words: ["rm", "-rf", "/"], outcome: "deny" },
-						{ words: ["head"], outcome: "helper" },
-					],
-				},
-				{ id: "sandbox-by-default", type: "sandbox-by-default", onError: "deny", contextOnly: false },
-				{ id: "human", type: "human", onError: "pass", contextOnly: true },
-			],
-		});
+		expect(settings.stages).toEqual([
+			{
+				id: "my-rules",
+				type: "rules",
+				onError: "deny",
+				contextOnly: false,
+				rules: [
+					{ words: ["gh", "pr", "view"], outcome: "approve", access: { network: true, write: [], read: [] } },
+					{
+						words: ["npm", "ci"],
+						outcome: "approve",
+						access: { network: false, write: [join(home, ".npm")], read: [join(root, "tokens")] },
+					},
+					{ words: ["git", "push"], outcome: "approve", access: "full" },
+					{ words: ["git", "push", "--force"], outcome: "deny", reason: "Use --force-with-lease." },
+					{ words: ["rm", "-rf", "/"], outcome: "deny" },
+					{ words: ["head"], outcome: "helper" },
+				],
+			},
+			{ id: "sandbox-by-default", type: "sandbox-by-default", onError: "deny", contextOnly: false },
+			{ id: "human", type: "human", onError: "pass", contextOnly: true },
+		]);
 	});
 
 	const stage = (rule: unknown) => ({ sandbox: { stages: [{ id: "r", type: "rules", rules: [rule] }] } });
@@ -78,6 +187,27 @@ describe("readSandboxSettings", () => {
 		["a section that is not an object", { sandbox: "on" }, "sandbox must be an object"],
 		["a misspelled setting", { sandbox: { netwrok: true } }, "sandbox.netwrok is not a setting"],
 		["a mistyped setting", { sandbox: { network: "yes" } }, "sandbox.network must be true or false"],
+		["paths that are not an object", { sandbox: { paths: ["~/.npm"] } }, "sandbox.paths must be an object"],
+		[
+			"a path that leads through a link a command could replace",
+			{ sandbox: { paths: { "~/.cache/pip": "write" } } },
+			`sandbox.paths["~/.cache/pip"] leads through the link ${join(home, ".cache")}, which a command could point somewhere else to move this access; name ${join(root, "elsewhere/pip")} instead`,
+		],
+		[
+			"a rule's path that leads through a link a command could replace",
+			stage({ words: ["ls"], outcome: "approve", access: { write: ["linked"] } }),
+			`sandbox.stages[0].rules[0].access leads through the link ${join(cwd, "linked")}, which a command could point somewhere else`,
+		],
+		[
+			"a path with an access that is none of the three",
+			{ sandbox: { paths: { "~/.npm": "rw" } } },
+			'sandbox.paths["~/.npm"] must be "write", "read", or "deny", and it is "rw"',
+		],
+		[
+			"one path spelled two ways with different access",
+			{ sandbox: { paths: { "~/.npm": "write", [join(home, ".npm")]: "deny" } } },
+			`sandbox.paths["~/.npm"] and sandbox.paths["${join(home, ".npm")}"] are both ${join(home, ".npm")}, with different access; keep one`,
+		],
 		[
 			"a switch that is not true or false",
 			{ sandbox: { enabled: "false" } },
@@ -142,7 +272,22 @@ describe("readSandboxSettings", () => {
 			"rules[0].reason belongs only",
 		],
 	])("rejects %s", (_name, settings, message) => {
-		expect(() => readSandboxSettings(settings)).toThrow(message);
+		expect(() => read(settings)).toThrow(message);
+	});
+});
+
+describe("missingPaths", () => {
+	it("names the paths entries whose path does not exist, as they were spelled", () => {
+		const cwd = mkdtempSync(join(tmpdir(), "sandbox-settings-missing-"));
+		mkdirSync(join(cwd, "shared"));
+		const settings = { sandbox: { paths: { shared: "write", shraed: "write", "~/.kube": "deny", "/": "read" } } };
+
+		try {
+			expect(missingPaths(settings, { cwd, home: join(cwd, "home") })).toEqual(["shraed", "~/.kube"]);
+			expect(missingPaths({}, { cwd, home: cwd })).toEqual([]);
+		} finally {
+			rmSync(cwd, { recursive: true });
+		}
 	});
 });
 
