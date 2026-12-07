@@ -903,13 +903,13 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			test.start();
 
 			await test.command("write .pi");
-			await test.command("read /etc");
+			await test.command("read /usr");
 			await test.command("write");
 
 			expect(test.grants).toEqual([]);
 			expect(test.notified).toEqual([
 				`warning: ${test.cwd}/.pi stays read-only in the sandbox whatever is opened. Only a command run with no sandbox can write there.`,
-				"info: Sandboxed commands can already read /etc.",
+				"info: Sandboxed commands can already read /usr.",
 				"warning: /sandbox write takes a path, as in /sandbox write ~/.cache/pip.",
 			]);
 		});
