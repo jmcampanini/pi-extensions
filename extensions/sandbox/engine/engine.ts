@@ -64,7 +64,7 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 		};
 	}
 	// Bubblewrap itself stays read-only in every sandbox, so no write grant lets a command replace it.
-	const planWith = (proc: ProcMount) => (policy: SandboxPolicy) =>
+	const plan = (policy: SandboxPolicy, proc: ProcMount) =>
 		planBubblewrap(
 			{ ...policy, readOnly: [...policy.readOnly, { path: bubblewrap, placeholder: "none" }] },
 			kindOf,
@@ -72,9 +72,8 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 		);
 
 	const empty = { network: false, paths: [], readOnly: [] };
-	// The trial runs Bubblewrap itself, by its full path, so nothing found on PATH has a say in what the trial reports.
-	const proc = chooseProcMount((proc) => {
-		const inSandbox = ["--seccomp", "0", ...planWith(proc)(empty).args, "--", bubblewrap, "--version"];
+	const proc = chooseProcMount((tried) => {
+		const inSandbox = ["--seccomp", "0", ...plan(empty, tried).args, "--", bubblewrap, "--version"];
 		const trial = spawnSync(bubblewrap, inSandbox, {
 			input: filter,
 			encoding: "utf8",
@@ -86,13 +85,12 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 			problem: `Bubblewrap could not build a sandbox (${proc.failure}). It needs unprivileged user namespaces, which some systems turn off through AppArmor or the kernel.unprivileged_userns_clone setting.`,
 		};
 	}
-	const plan = planWith(proc);
 
 	return {
 		proc,
 		applied: (policy) => policy,
 		launch: (command, policy, shellPath) => {
-			const { args, leftovers } = plan(policy);
+			const { args, leftovers } = plan(policy, proc);
 			return {
 				file: bubblewrap,
 				args: ["--seccomp", "3", ...args, "--", ...inShell(command, shellPath)],
