@@ -149,8 +149,6 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		return "problem" in loaded || sessionNetwork === undefined ? loaded : { ...loaded, network: sessionNetwork };
 	};
 
-	// Each model stage's instruction files, as they read when the session started. An agent that edits one
-	// later cannot write its own permission into it.
 	const instructionFiles = new Map<string, TrustedFiles>();
 	const instructionFilesOf = (stage: ModelStageSettings, ctx: ExtensionContext): TrustedFiles => {
 		const known = instructionFiles.get(stage.id);
@@ -385,7 +383,6 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		}
 	});
 
-	// A model stage counts only the user's own prompts as authorization, so each one is marked as it arrives.
 	pi.on("input", (event, ctx) => {
 		if (event.source === "extension") return;
 		const settings = settingsFor(ctx);

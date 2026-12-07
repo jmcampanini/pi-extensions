@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { isRecord } from "../access.ts";
 import type { ModelRef, ModelStageSettings } from "../settings.ts";
 import type { EvidenceEntry } from "./evidence.ts";
 import type { TrustedFile } from "./policy.ts";
@@ -73,16 +74,14 @@ export function parseVerdict(text: string): Verdict | undefined {
 		try {
 			const value: unknown = JSON.parse(candidate);
 			if (isVerdict(value)) return value;
-		} catch {
-			// Not JSON, so the next candidate is tried.
-		}
+		} catch {}
 	}
 	return undefined;
 }
 
 export function isVerdict(value: unknown): value is Verdict {
-	if (typeof value !== "object" || value === null) return false;
-	const { outcome, risk_level, user_authorization, rationale } = value as Record<string, unknown>;
+	if (!isRecord(value)) return false;
+	const { outcome, risk_level, user_authorization, rationale } = value;
 	return (
 		(outcome === "allow" || outcome === "deny") &&
 		RISK_LEVELS.some((level) => level === risk_level) &&
@@ -108,7 +107,6 @@ function refusedByPolicy(verdict: Verdict): string | undefined {
 async function askForVerdict(ask: Ask, prompt: ReviewPrompt, cancelled: AbortSignal | undefined): Promise<Verdict> {
 	const deadline = AbortSignal.timeout(DEADLINE_SECONDS * 1000);
 	const stop = cancelled === undefined ? deadline : AbortSignal.any([deadline, cancelled]);
-	// A provider can be slow to notice an abort, or never notice, so the wait itself ends with the signal.
 	const stopped = new Promise<never>((_resolve, reject) => {
 		stop.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
 	});

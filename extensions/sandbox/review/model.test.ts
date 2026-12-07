@@ -4,10 +4,10 @@ import { ESCALATED, NO_MODEL, PLAIN } from "./fixtures.ts";
 import type { ReviewerHost, Verdict } from "./model.ts";
 import type { TrustedFile } from "./policy.ts";
 import type { ReviewPrompt } from "./prompt.ts";
-import type { StageSettings } from "../settings.ts";
+import type { ModelStageSettings } from "../settings.ts";
 import { buildStages } from "./stages.ts";
 
-const REVIEWER: StageSettings = {
+const REVIEWER: ModelStageSettings = {
 	id: "reviewer",
 	type: "model",
 	onError: "deny",
@@ -48,7 +48,7 @@ function reviewer(
 		},
 		cancelled: given.cancelled,
 	};
-	const [stage] = buildStages([{ ...REVIEWER, content: given.content ?? [] } as StageSettings], undefined, host);
+	const [stage] = buildStages([{ ...REVIEWER, content: given.content ?? [] }], undefined, host);
 	return { stage: stage!, sent, progress, connected };
 }
 

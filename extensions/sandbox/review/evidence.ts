@@ -39,11 +39,15 @@ function halfOf(maxTokens: number, note: string): number {
 	return Math.floor((maxTokens * BYTES_PER_TOKEN - Buffer.byteLength(note)) / 2);
 }
 
+function unicodeEscape(character: string): string {
+	return `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`;
+}
+
 /** Text as the inside of a JSON string, with the line breaks JSON leaves alone escaped as well. */
 function escaped(text: string): string {
 	return JSON.stringify(text)
 		.slice(1, -1)
-		.replace(/[\u0085\u2028\u2029]/g, (separator) => `\\u${separator.charCodeAt(0).toString(16).padStart(4, "0")}`);
+		.replace(/[\u0085\u2028\u2029]/g, unicodeEscape);
 }
 
 /**
@@ -113,16 +117,21 @@ function longestWithin(length: number, bytes: number, piece: (count: number) => 
  * session starts with the same text, which the model provider can then serve from its cache.
  */
 export function showEvidence(entries: readonly EvidenceEntry[]): ShownEvidence {
-	const lines = entries.map((entry, index) => ({ bucket: bucketOf(entry), text: `[${index + 1}] ${render(entry)}` }));
+	const lines = entries.map((entry, index) => ({
+		number: index + 1,
+		fromUser: entry.kind === "user",
+		bucket: bucketOf(entry),
+		text: `[${index + 1}] ${render(entry)}`,
+	}));
 	const first = {
 		message: windowStart(lines, "message"),
 		tool: windowStart(lines, "tool"),
 	};
 
-	const shown = lines.flatMap((line, index) => (index >= first[line.bucket] ? [{ ...line, number: index + 1 }] : []));
+	const shown = lines.filter((line, index) => index >= first[line.bucket]);
 	return {
 		lines: shown.map((line) => line.text),
-		userEntries: shown.flatMap((line) => (entries[line.number - 1]!.kind === "user" ? [line.number] : [])),
+		userEntries: shown.flatMap((line) => (line.fromUser ? [line.number] : [])),
 		omitted: first.message > 0 || first.tool > 0,
 	};
 }
@@ -148,10 +157,7 @@ function render(entry: EvidenceEntry): string {
 
 /** JSON with the line breaks it may hold unescaped, which are not valid inside its strings anyway, escaped. */
 function oneLine(json: string): string {
-	return json.replace(
-		/[\n\r\u0085\u2028\u2029]/g,
-		(separator) => `\\u${separator.charCodeAt(0).toString(16).padStart(4, "0")}`,
-	);
+	return json.replace(/[\n\r\u0085\u2028\u2029]/g, unicodeEscape);
 }
 
 /** A tool's name is the model's to write, so it is kept to the characters a name is made of. */

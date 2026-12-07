@@ -1,4 +1,4 @@
-import { type Access, describeAccess } from "../access.ts";
+import { type Access, describeAccess, isRecord } from "../access.ts";
 import type { ReviewContext, ReviewRequest, StageOutcome } from "./review.ts";
 
 /** The two dialogs the human stage needs. Each resolves to undefined when the user dismisses it. */
@@ -44,8 +44,8 @@ export async function reviewWithHuman(
 /** What an earlier stage left, in words when it is an opinion or a failure, which the pipeline writes itself. */
 function leftBy(entry: ReviewContext[number]): string {
 	const data: unknown = entry.data;
-	if (typeof data === "object" && data !== null) {
-		const { outcome, reason, error } = data as Record<string, unknown>;
+	if (isRecord(data)) {
+		const { outcome, reason, error } = data;
 		if ((outcome === "approve" || outcome === "deny") && typeof reason === "string") {
 			return `${entry.stage} would ${outcome}: ${reason}`;
 		}

@@ -46,7 +46,6 @@ function transcript(evidence: readonly EvidenceEntry[]): string {
 		...(shown.omitted ? ["Some earlier entries were omitted."] : []),
 		...shown.lines,
 		">>> TRANSCRIPT END",
-		// A model takes text shaped like a user entry for one, wherever it sits, unless it is told which entries are.
 		`The user's own prompts in this session: ${
 			shown.userEntries.length > 0
 				? `${shown.userEntries.map((number) => `[${number}]`).join(", ")}.`
