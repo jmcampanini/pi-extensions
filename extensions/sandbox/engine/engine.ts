@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { type PathKind, planBubblewrap } from "./linux/bubblewrap.ts";
+import { chooseProcMount, type PathKind, planBubblewrap, type ProcMount } from "./linux/bubblewrap.ts";
 import { isInside, type SandboxPolicy } from "./policy.ts";
 import { unixSocketFilter } from "./linux/seccomp.ts";
 import { seatbeltProfile } from "./macos/seatbelt.ts";
@@ -24,6 +24,8 @@ export interface Engine {
 	applied(policy: SandboxPolicy): SandboxPolicy;
 	/** How to run `command` under `shellPath`, or Pi's default shell, inside a sandbox with the reach `policy` describes. */
 	launch(command: string, policy: SandboxPolicy, shellPath?: string): Launch;
+	/** On Linux, where the sandbox's /proc comes from. */
+	proc?: ProcMount;
 }
 
 /**
@@ -62,24 +64,33 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 		};
 	}
 	// Bubblewrap itself stays read-only in every sandbox, so no write grant lets a command replace it.
-	const plan = (policy: SandboxPolicy) =>
-		planBubblewrap({ ...policy, readOnly: [...policy.readOnly, { path: bubblewrap, placeholder: "none" }] }, kindOf);
+	const plan = (policy: SandboxPolicy, proc: ProcMount) =>
+		planBubblewrap(
+			{ ...policy, readOnly: [...policy.readOnly, { path: bubblewrap, placeholder: "none" }] },
+			kindOf,
+			proc,
+		);
 
 	const empty = { network: false, paths: [], readOnly: [] };
-	const trial = spawnSync(bubblewrap, ["--seccomp", "0", ...plan(empty).args, "true"], {
-		input: filter,
-		encoding: "utf8",
+	const proc = chooseProcMount((tried) => {
+		const inSandbox = ["--seccomp", "0", ...plan(empty, tried).args, "--", bubblewrap, "--version"];
+		const trial = spawnSync(bubblewrap, inSandbox, {
+			input: filter,
+			encoding: "utf8",
+		});
+		return trial.status === 0 ? undefined : (trial.error?.message ?? trial.stderr).trim();
 	});
-	if (trial.status !== 0) {
+	if (typeof proc === "object") {
 		return {
-			problem: `Bubblewrap could not build a sandbox (${(trial.error?.message ?? trial.stderr).trim()}). It needs unprivileged user namespaces, which some systems turn off through AppArmor or the kernel.unprivileged_userns_clone setting.`,
+			problem: `Bubblewrap could not build a sandbox (${proc.failure}). It needs unprivileged user namespaces, which some systems turn off through AppArmor or the kernel.unprivileged_userns_clone setting.`,
 		};
 	}
 
 	return {
+		proc,
 		applied: (policy) => policy,
 		launch: (command, policy, shellPath) => {
-			const { args, leftovers } = plan(policy);
+			const { args, leftovers } = plan(policy, proc);
 			return {
 				file: bubblewrap,
 				args: ["--seccomp", "3", ...args, "--", ...inShell(command, shellPath)],

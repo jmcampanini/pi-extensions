@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type PathKind, planBubblewrap } from "./bubblewrap.ts";
+import { chooseProcMount, type PathKind, planBubblewrap, type ProcMount } from "./bubblewrap.ts";
 import type { SandboxPolicy } from "../policy.ts";
 
 const BASE = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent"];
@@ -220,6 +220,31 @@ describe("planBubblewrap", () => {
 		expect(plan.args).toEqual([...BASE, "--ro-bind-try", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
 	});
 
+	it("keeps the host's /proc, read-only, when it cannot mount its own, under a rule that reads a folder above it", () => {
+		const plan = planBubblewrap({ ...POLICY, paths: [{ path: "/", mode: "read" }] }, kinds({}), "inherited");
+
+		expect(plan.args).toEqual([
+			"--ro-bind",
+			"/",
+			"/",
+			"--dev",
+			"/dev",
+			"--unshare-pid",
+			"--die-with-parent",
+			"--ro-bind-try",
+			"/",
+			"/",
+			"--dev",
+			"/dev",
+		]);
+	});
+
+	it.each(["/", "/proc/sys"])("refuses to make %s writable when it keeps the host's /proc", (path) => {
+		expect(() => planBubblewrap({ ...POLICY, paths: [{ path, mode: "write" }] }, kinds({}), "inherited")).toThrow(
+			`${path} cannot be writable in the sandbox on this machine`,
+		);
+	});
+
 	it("skips a missing protected path whose folder is missing too", () => {
 		const plan = planBubblewrap(
 			{
@@ -332,5 +357,45 @@ describe("planBubblewrap", () => {
 				"/main/.git/worktrees/mine",
 			]);
 		});
+	});
+});
+
+describe("chooseProcMount", () => {
+	const REFUSED = "bwrap: Can't mount proc on /newroot/proc: Invalid argument";
+	const trials = (results: Partial<Record<ProcMount, string>>) => {
+		const tried: ProcMount[] = [];
+		const trial = (proc: ProcMount) => {
+			tried.push(proc);
+			return results[proc];
+		};
+		return { tried, trial };
+	};
+
+	it("gives the sandbox its own /proc where it can have one", () => {
+		const { tried, trial } = trials({});
+
+		expect(chooseProcMount(trial)).toBe("own");
+		expect(tried).toEqual(["own"]);
+	});
+
+	it.each([REFUSED, "bwrap: Can't mount proc on /proc: Operation not permitted"])(
+		"keeps the host's /proc only when the kernel refused a fresh one and the host's works: %s",
+		(refused) => {
+			expect(chooseProcMount(trials({ own: refused }).trial)).toBe("inherited");
+		},
+	);
+
+	it("reports the refused /proc when the host's does not work either", () => {
+		expect(chooseProcMount(trials({ own: REFUSED, inherited: "bwrap: something else" }).trial)).toEqual({
+			failure: REFUSED,
+		});
+	});
+
+	it("never tries the host's /proc after any other failure", () => {
+		const failure = "bwrap: Creating new namespace failed: Operation not permitted";
+		const { tried, trial } = trials({ own: failure });
+
+		expect(chooseProcMount(trial)).toEqual({ failure });
+		expect(tried).toEqual(["own"]);
 	});
 });

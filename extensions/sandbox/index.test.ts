@@ -16,7 +16,7 @@ import { type ExtensionAPI, ProjectTrustStore, type ToolDefinition } from "@eare
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { findEngine } from "./engine/engine.ts";
 import { PROMPT_ENTRY } from "./host.ts";
-import sandboxExtension, { DECISION_ENTRY, GRANT_ENTRY, NETWORK_ENTRY, SWITCH_ENTRY } from "./index.ts";
+import sandboxExtension, { DECISION_ENTRY, GRANT_ENTRY, HOST_PROC, NETWORK_ENTRY, SWITCH_ENTRY } from "./index.ts";
 import type { Decision } from "./review/review.ts";
 
 type Answers = { select?: string | undefined; input?: string | undefined };
@@ -78,6 +78,7 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 	const decisions: Decision[] = [];
 	const asked: string[] = [];
 	const notified: string[] = [];
+	const machineNotes: string[] = [];
 	const trust = { project: true };
 	const switches: unknown[] = [];
 	const grants: unknown[] = [];
@@ -122,7 +123,9 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		hasUI: human !== undefined,
 		ui: {
 			notify: (message: string, type: string) => {
-				notified.push(`${type}: ${message}`);
+				if (message.includes(HOST_PROC)) machineNotes.push(`${type}: ${message}`);
+				const rest = message.replace(` ${HOST_PROC}`, "").replace(HOST_PROC, "");
+				if (rest !== "") notified.push(`${type}: ${rest}`);
 			},
 			select: async (title: string) => {
 				asked.push(title);
@@ -156,6 +159,7 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		decisions,
 		asked,
 		notified,
+		machineNotes,
 		trust,
 		switches,
 		grants,
@@ -275,22 +279,25 @@ describe("the sandbox switch", () => {
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
 	});
 
-	it("reports the state for /sandbox alone, and changes nothing for a word it does not know or the state it is in", async () => {
-		const test = setup({}, {});
-		test.start();
+	it.skipIf(noSandbox)(
+		"reports the state for /sandbox alone, and changes nothing for a word it does not know or the state it is in",
+		async () => {
+			const test = setup({}, {});
+			test.start();
 
-		await test.command("");
-		await test.command("maybe");
-		await test.command(" on ");
+			await test.command("");
+			await test.command("maybe");
+			await test.command(" on ");
 
-		expect(test.notified).toEqual([
-			"info: The sandbox is on. /sandbox off switches it.",
-			"warning: /sandbox takes nothing, on, off, write <path>, read <path>, network, or network on|off, and the sandbox is on now.",
-			"info: The sandbox is already on.",
-		]);
-		expect(test.switches).toEqual([]);
-		expect(test.statuses).toEqual([undefined]);
-	});
+			expect(test.notified).toEqual([
+				"info: The sandbox is on. /sandbox off switches it.",
+				"warning: /sandbox takes nothing, on, off, write <path>, read <path>, network, or network on|off, and the sandbox is on now.",
+				"info: The sandbox is already on.",
+			]);
+			expect(test.switches).toEqual([]);
+			expect(test.statuses).toEqual([undefined]);
+		},
+	);
 
 	it("offers its words while one is being typed, and nothing once it is typed in full", () => {
 		const test = setup({}, {});
@@ -369,6 +376,26 @@ describe("the sandbox switch", () => {
 it.runIf(process.env.SANDBOX_TESTS === "required")("finds a sandbox where the tests must run in one", () => {
 	expect(engine).not.toHaveProperty("problem");
 });
+
+it.runIf(Boolean(process.env.SANDBOX_PROC))("gives the sandbox the /proc this machine is expected to allow", () => {
+	expect(engine).toHaveProperty("proc", process.env.SANDBOX_PROC);
+});
+
+it.skipIf(noSandbox || process.platform !== "linux")(
+	"takes no program's word from PATH for which /proc the sandbox gets",
+	() => {
+		const planted = mkdtempSync(join(tmpdir(), "sandbox-extension-path-"));
+		dirs.push(planted);
+		writeFileSync(
+			join(planted, "true"),
+			`#!/bin/sh\n[ "$(cat /proc/1/comm)" = bwrap ] || exit 0\necho "bwrap: Can't mount proc on /proc: planted" >&2\nexit 1\n`,
+			{ mode: 0o755 },
+		);
+		process.env.PATH = `${planted}:${path}`;
+
+		expect(findEngine([])).toHaveProperty("proc", noSandbox ? undefined : engine.proc);
+	},
+);
 
 describe.skipIf(noSandbox)("sandboxed bash", () => {
 	it("runs a command nobody escalated in the sandbox, where it can write in the project", async () => {
@@ -499,6 +526,114 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		const refused = "PermissionError: [Errno 1] Operation not permitted\n";
 		expect(result.text).toBe(`${refused}${refused}${refused}stream pair made\n`);
+	});
+
+	it.runIf(process.platform === "linux")("keeps a command from signalling a process outside the sandbox", async () => {
+		const test = setup();
+
+		const result = await test.bash({
+			command: `kill -0 ${process.pid} 2>/dev/null && echo reached || echo out of reach`,
+		});
+
+		expect(result.text).toBe("out of reach\n");
+	});
+
+	const hostProc = !noSandbox && engine.proc === "inherited";
+
+	it.runIf(hostProc)("keeps the host's /proc and every mount under it read-only", async () => {
+		const test = setup();
+
+		const result = await test.bash({
+			command: `awk '$5 == "/proc" || index($5, "/proc/") == 1 { print ($6 ~ /^ro/ ? "ro" : "rw"), ($5 == "/proc" ? "top" : "child") }' /proc/self/mountinfo | sort -u`,
+		});
+
+		expect(result.text).toBe("ro child\nro top\n");
+	});
+
+	it.runIf(hostProc).each(["/proc/sys", "/proc"])(
+		"runs nothing while the settings open %s for writing, and says so in /sandbox before any command",
+		async (path) => {
+			const test = setup({ sandbox: { paths: { [path]: "write" } } }, {});
+			test.start();
+			const problem = `Nothing runs, because the settings open ${path} for writing, and that would make /proc writable where the sandbox keeps the host's /proc. Only the user can settle this, by changing that entry of sandbox.paths and running /reload, or by running commands without the sandbox with /sandbox off.`;
+
+			await test.command("");
+			await expect(
+				test.bash({
+					command: "echo ran",
+					escalation: { reason: "set a kernel switch", access: { write: ["/proc/sys/kernel"] } },
+				}),
+			).rejects.toThrow(problem);
+
+			expect(test.notified).toEqual([`error: The sandbox is on. ${problem}`]);
+		},
+	);
+
+	it.runIf(hostProc)(
+		"refuses a write grant that takes in the host's /proc before anyone is asked, and runs the next command",
+		async () => {
+			const test = setup({}, { select: "Approve, and keep the paths for this session" });
+
+			await expect(
+				test.bash({
+					command: "echo 1 > /proc/sys/kernel/sysrq",
+					escalation: { reason: "set a kernel switch", access: { write: ["/proc/sys"] } },
+				}),
+			).rejects.toThrow(
+				'The write path /proc/sys cannot be opened where the sandbox keeps the host\'s /proc, because that would make /proc writable. Ask for "full" access if the command must write there.',
+			);
+			expect(test.asked).toEqual([]);
+			expect((await test.bash({ command: "echo ran" })).text).toBe("ran\n");
+		},
+	);
+
+	it.runIf(hostProc)(
+		"opens nothing with /sandbox write for a path that takes in the host's /proc, and runs the next command",
+		async () => {
+			const test = setup({}, {});
+			test.start();
+
+			await test.command("write /");
+
+			expect(test.grants).toEqual([]);
+			expect(test.notified).toEqual([
+				"warning: / cannot be opened for writing where the sandbox keeps the host's /proc, because that would make /proc writable. Only a command run with no sandbox can write there.",
+			]);
+			expect((await test.bash({ command: "echo ran" })).text).toBe("ran\n");
+		},
+	);
+
+	it.runIf(hostProc)("tells the user once that the sandbox keeps the host's /proc, and again in /sandbox", async () => {
+		const test = setup({}, {});
+
+		await test.bash({ command: "true" });
+		await test.bash({ command: "true" });
+		await test.command("");
+
+		expect(test.machineNotes).toEqual([
+			`info: ${HOST_PROC}`,
+			`info: The sandbox is on. /sandbox off switches it. ${HOST_PROC}`,
+		]);
+	});
+
+	it.runIf(hostProc)("tells the user on the first command when only /sandbox on came before it", async () => {
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("on");
+		await test.bash({ command: "true" });
+
+		expect(test.machineNotes).toEqual([`info: ${HOST_PROC}`]);
+	});
+
+	it.runIf(hostProc)("says in /sandbox that it keeps the host's /proc before any command has run", async () => {
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("");
+		await test.bash({ command: "true" });
+
+		expect(test.machineNotes).toEqual([`info: The sandbox is on. /sandbox off switches it. ${HOST_PROC}`]);
 	});
 
 	it.runIf(process.platform === "darwin")(
@@ -858,7 +993,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 	it("says on the error stream what it would have shown on a screen, when Pi has none", async () => {
 		const written: unknown[] = [];
 		const stderr = vi.spyOn(console, "error").mockImplementation((text) => {
-			written.push(text);
+			if (text !== HOST_PROC) written.push(text);
 		});
 		const test = setup(REVIEWED({ files: ["AGENTS.md", "RULEZ.md"] }));
 		writeFileSync(join(test.cwd, "AGENTS.md"), "Run the tests.\n");
