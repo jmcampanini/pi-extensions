@@ -99,7 +99,7 @@ jobs:
             ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb \
             bash -euo pipefail -s <<'EOF'
           apt-get update -qq
-          apt-get install -y -qq --no-install-recommends bubblewrap ca-certificates git >/dev/null
+          apt-get install -y -qq --no-install-recommends bubblewrap ca-certificates git libatomic1 >/dev/null
           bwrap --version
           useradd -m -u 1000 tester
           cp -a /src /home/tester/repo
