@@ -1,15 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./seatbelt.ts";
 
-const HEAD = [
+const SERVICES =
+	'(global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.FSEvents") (global-name "com.apple.sysmond")';
+const NETWORK_SERVICES =
+	'(global-name "com.apple.trustd.agent") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.SystemConfiguration.configd")';
+const head = (services: string) => [
 	"(version 1)",
 	"(allow default)",
-	'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.pasteboard.1"))',
+	"(deny mach-lookup)",
+	`(allow mach-lookup ${services})`,
 	"(deny appleevent-send)",
 ];
 
 describe("seatbeltProfile", () => {
-	it("denies the network and every write except the writable paths", () => {
+	it("denies the network, every write except the writable paths, and every Mach service except a few", () => {
 		const profile = seatbeltProfile({
 			network: false,
 			paths: [
@@ -20,7 +25,7 @@ describe("seatbeltProfile", () => {
 		});
 
 		expect(profile.split("\n")).toEqual([
-			...HEAD,
+			...head(SERVICES),
 			"(deny network*)",
 			"(deny file-write*)",
 			'(allow file-write* (subpath "/dev"))',
@@ -31,7 +36,7 @@ describe("seatbeltProfile", () => {
 		]);
 	});
 
-	it("names a path after every folder above it, whatever order the rules come in, and the protected paths last", () => {
+	it("allows more Mach services with network access, and names a path after every folder above it, with the protected paths last", () => {
 		const profile = seatbeltProfile({
 			network: true,
 			paths: [
@@ -47,7 +52,7 @@ describe("seatbeltProfile", () => {
 		});
 
 		expect(profile.split("\n")).toEqual([
-			...HEAD,
+			...head(`${SERVICES} ${NETWORK_SERVICES}`),
 			"(deny file-write*)",
 			'(allow file-write* (subpath "/dev"))',
 			'(allow file-read* (subpath "/repo"))',

@@ -484,6 +484,31 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(result.text).toBe(`${refused}${refused}${refused}stream pair made\n`);
 	});
 
+	it.runIf(process.platform === "darwin")(
+		"lets a command reach only a few Mach services, and never the keychain's",
+		async () => {
+			const lookUp = [
+				"import ctypes, sys",
+				"system = ctypes.CDLL(None)",
+				'launchd = ctypes.c_uint.in_dll(system, "bootstrap_port")',
+				"for service in sys.argv[1:]:",
+				"    code = system.bootstrap_look_up(launchd, service.encode(), ctypes.byref(ctypes.c_uint()))",
+				'    print(service, {0: "reached", 1100: "refused"}.get(code, code))',
+			].join("\n");
+			const command = `python3 -c '${lookUp}' com.apple.system.opendirectoryd.libinfo com.apple.trustd.agent com.apple.SecurityServer`;
+
+			const offline = await setup().bash({ command });
+			const online = await setup({ sandbox: { network: true } }).bash({ command });
+
+			expect(offline.text).toBe(
+				"com.apple.system.opendirectoryd.libinfo reached\ncom.apple.trustd.agent refused\ncom.apple.SecurityServer refused\n",
+			);
+			expect(online.text).toBe(
+				"com.apple.system.opendirectoryd.libinfo reached\ncom.apple.trustd.agent reached\ncom.apple.SecurityServer refused\n",
+			);
+		},
+	);
+
 	it("stops a command at its timeout", async () => {
 		await expect(setup().bash({ command: "echo started; sleep 30", timeout: 1 })).rejects.toThrow(
 			"started\n\n\nCommand timed out after 1 seconds",

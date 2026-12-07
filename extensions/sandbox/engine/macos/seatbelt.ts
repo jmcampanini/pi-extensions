@@ -2,16 +2,23 @@ import { dirname } from "node:path";
 import { type SandboxPolicy, shallowFirst } from "../policy.ts";
 
 /**
- * Mach services through which a command could ask macOS to start a program outside the sandbox: LaunchServices,
- * which `open` uses, and Apple Events. The profile allows by default, so this closes the routes with a name and
- * leaves others, such as launchd's own, open. The pasteboard is closed with them, because `pbcopy` empties the
- * user's clipboard before it stalls on the others.
+ * The Mach services every sandboxed command may look up: user and group names, group membership, file watching,
+ * and the process list `pgrep` reads. The profile denies all the others, because a service runs outside the
+ * sandbox and can act there for the command: LaunchServices starts programs for `open`, the pasteboard holds
+ * the user's clipboard, and the security server hands out keychain secrets.
  */
-const CLOSED_SERVICES = [
-	"com.apple.coreservices.launchservicesd",
-	"com.apple.lsd.mapdb",
-	"com.apple.coreservices.appleevents",
-	"com.apple.pasteboard.1",
+const SERVICES = [
+	"com.apple.system.opendirectoryd.libinfo",
+	"com.apple.system.opendirectoryd.membership",
+	"com.apple.FSEvents",
+	"com.apple.sysmond",
+];
+
+/** The services a command with network access may look up as well: certificate checks, and DNS and proxy settings. */
+const NETWORK_SERVICES = [
+	"com.apple.trustd.agent",
+	"com.apple.SystemConfiguration.DNSConfiguration",
+	"com.apple.SystemConfiguration.configd",
 ];
 
 /**
@@ -23,6 +30,7 @@ const CLOSED_SERVICES = [
 export function seatbeltProfile(policy: SandboxPolicy): string {
 	const subpath = (path: string): string => `(subpath ${quote(path)})`;
 
+	const services = policy.network ? [...SERVICES, ...NETWORK_SERVICES] : SERVICES;
 	const rules = shallowFirst(policy.paths);
 	const fixed = [...rules.filter((rule) => rule.mode !== "write"), ...policy.readOnly].map((entry) => entry.path);
 	const held = [...new Set(fixed.flatMap(foldersAbove))];
@@ -30,7 +38,8 @@ export function seatbeltProfile(policy: SandboxPolicy): string {
 	return [
 		"(version 1)",
 		"(allow default)",
-		`(deny mach-lookup ${CLOSED_SERVICES.map((name) => `(global-name ${quote(name)})`).join(" ")})`,
+		"(deny mach-lookup)",
+		`(allow mach-lookup ${services.map((name) => `(global-name ${quote(name)})`).join(" ")})`,
 		"(deny appleevent-send)",
 		...(policy.network ? [] : ["(deny network*)"]),
 		"(deny file-write*)",
