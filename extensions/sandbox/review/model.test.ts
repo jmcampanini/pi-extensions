@@ -30,26 +30,19 @@ function reviewer(
 	given: { evidence?: EvidenceEntry[]; files?: TrustedFile[]; content?: string[]; cancelled?: AbortSignal } = {},
 ) {
 	const sent: ReviewPrompt[] = [];
-	const progress: string[] = [];
-	const connected: unknown[] = [];
 	const host: ReviewerHost = {
 		evidence: () => given.evidence ?? [],
 		trustedFiles: () => given.files ?? [],
-		connect: (model) => {
-			connected.push(model);
-			return async (prompt) => {
-				sent.push(prompt);
-				const answer = answers[sent.length - 1]!;
-				return typeof answer === "function" ? answer() : answer;
-			};
+		connect: () => async (prompt) => {
+			sent.push(prompt);
+			const answer = answers[sent.length - 1]!;
+			return typeof answer === "function" ? answer() : answer;
 		},
-		progress: (message) => {
-			progress.push(message);
-		},
+		progress: () => {},
 		cancelled: given.cancelled,
 	};
 	const [stage] = buildStages([{ ...REVIEWER, content: given.content ?? [] }], undefined, host);
-	return { stage: stage!, sent, progress, connected };
+	return { stage: stage!, sent };
 }
 
 describe("the model stage", () => {
