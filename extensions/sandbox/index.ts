@@ -258,8 +258,10 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 					);
 				}
 				const nobodyToAsk = decision.decidedBy === PIPELINE && !ctx.hasUI;
+				const closing =
+					decision.failed === true ? REVIEW_FAILED : critical ? NO_WORKAROUND_NOR_APPROVAL : NO_WORKAROUND;
 				throw new Error(
-					`Denied by ${decision.decidedBy}. ${decision.reason}${nobodyToAsk ? " Pi has no screen to ask the user on in this mode, so only a rule or a model can approve an escalation." : ""}\n${decision.failed === true ? REVIEW_FAILED : critical ? NO_WORKAROUND_NOR_APPROVAL : NO_WORKAROUND}`,
+					`Denied by ${decision.decidedBy}. ${decision.reason}${nobodyToAsk ? " Pi has no screen to ask the user on in this mode, so only a rule or a model can approve an escalation." : ""}\n${closing}`,
 				);
 			}
 
@@ -367,7 +369,6 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				);
 			}
 		}
-		// Pi's screen keeps only the last of several notices in a row at this level, so the notes go out as one.
 		if (!ctx.hasUI) {
 			if (notes.length > 0) console.error(notes.join("\n"));
 			return;
