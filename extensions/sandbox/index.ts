@@ -156,15 +156,16 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			const settings = settingsFor(ctx);
 			if ("problem" in settings) throw new Error(`Nothing runs, because ${settings.problem}`);
 			const where = placeOf(ctx);
-			const byDefault = resolvePolicy(settings, kept, where);
-			engine ??= findEngine(byDefault.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
+			const bySettings = resolvePolicy(settings, kept, where);
+			engine ??= findEngine(bySettings.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
 			if ("problem" in engine) {
 				throw new Error(
 					`Nothing runs, because the sandbox cannot start. ${engine.problem} The user can run commands without it with /sandbox off.`,
 				);
 			}
 
-			const asked = escalation === undefined ? null : resolveEscalation(escalation, where);
+			const byDefault = engine.applied(bySettings);
+			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, byDefault);
 			if (asked !== null && asked.access !== "full") {
 				for (const path of asked.access.write) {
 					const problem = whyNotWritable(path, byDefault.readOnly);
@@ -181,8 +182,6 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				}
 			}
 
-			const asksForMore = asked !== null && (asked.access === "full" || !alreadyOpen(asked.access, byDefault));
-
 			const dismissedBy = signal === undefined ? {} : { signal };
 			const prompter: Prompter | undefined = ctx.hasUI
 				? {
@@ -190,7 +189,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 						input: (title, placeholder) => ctx.ui.input(title, placeholder, dismissedBy),
 					}
 				: undefined;
-			const request = { id: randomUUID(), toolCallId, command, cwd: ctx.cwd, escalation: asksForMore ? asked : null };
+			const request = { id: randomUUID(), toolCallId, command, cwd: ctx.cwd, escalation: asked };
 			const decision = await review(request, buildStages(settings.stages, prompter));
 			if (signal?.aborted) throw new Error("Command aborted");
 			pi.appendEntry(DECISION_ENTRY, decision);
@@ -370,7 +369,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			ctx.ui.notify(
 				`Sandboxed commands can ${mode} ${path} for the rest of this session.${
 					holdsHome ? " That takes in your home folder, with the files that run when a shell starts." : ""
-				}${existsSync(path) ? "" : " It does not exist yet, so a command can create it."}${whileOff()}`,
+				}${existsSync(path) ? "" : mode === "write" ? " It does not exist yet, so a command can create it." : " It does not exist yet."}${whileOff()}`,
 				holdsHome ? "warning" : "info",
 			);
 		}
@@ -503,22 +502,24 @@ function shellOptions(pi: ExtensionAPI): { shellPath?: string; commandPrefix?: s
 	};
 }
 
-/** The model's escalation as reviewers read it: what the model left out is filled in, and every path is absolute. */
+/**
+ * The model's escalation as reviewers read it: what the model left out is filled in, every path is absolute, and
+ * it says whether `byDefault`, the sandbox a command gets without asking, already gives all of it.
+ */
 function resolveEscalation(
 	escalation: NonNullable<Static<typeof parameters>["escalation"]>,
 	where: { cwd: string; home: string },
+	byDefault: SandboxPolicy,
 ): Escalation {
-	if (escalation.access === "full") return { reason: escalation.reason, access: "full" };
+	if (escalation.access === "full") return { reason: escalation.reason, access: "full", alreadyOpen: false };
 
 	const absolute = (path: string): string => absolutePath(path, where);
-	return {
-		reason: escalation.reason,
-		access: {
-			network: escalation.access.network ?? false,
-			write: (escalation.access.write ?? []).map(absolute),
-			read: (escalation.access.read ?? []).map(absolute),
-		},
+	const access = {
+		network: escalation.access.network ?? false,
+		write: (escalation.access.write ?? []).map(absolute),
+		read: (escalation.access.read ?? []).map(absolute),
 	};
+	return { reason: escalation.reason, access, alreadyOpen: alreadyOpen(access, byDefault) };
 }
 
 /** Why opening `path` for writing could not do what it asks for, known before anyone is asked to approve it. */

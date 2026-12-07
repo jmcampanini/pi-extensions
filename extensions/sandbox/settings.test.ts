@@ -123,6 +123,16 @@ describe("readSandboxSettings", () => {
 		expect(() => readSandboxSettings({}, { cwd, home: brokenHome })).toThrow(
 			`the built-in entry for ~/.aws leads through the link ${join(brokenHome, ".aws")}, which points at nothing; repair the link or remove it`,
 		);
+
+		const chainedHome = join(root, "chained-home");
+		mkdirSync(join(root, "real-config/gh"), { recursive: true });
+		mkdirSync(chainedHome);
+		symlinkSync(join(root, "real-config"), join(chainedHome, ".config"));
+		symlinkSync(join(root, "nowhere"), join(root, "real-config/gh/hosts.yml"));
+
+		expect(() => readSandboxSettings({}, { cwd, home: chainedHome })).toThrow(
+			`the built-in entry for ~/.config/gh/hosts.yml leads through the link ${join(root, "real-config/gh/hosts.yml")}, which points at nothing; repair the link or remove it`,
+		);
 	});
 
 	it("reads stages, fills in what a stage or rule leaves out, and makes the paths a rule grants absolute", () => {

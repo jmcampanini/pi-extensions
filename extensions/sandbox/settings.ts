@@ -138,9 +138,10 @@ function readPaths(raw: unknown, pin: (path: string) => PinnedPath, written: Wri
 	for (const { spelling, pinned } of defaults) {
 		const link = replaceableLink(pinned.spelled);
 		if (link === undefined || spelled.has(pinned.path)) continue;
-		if (!existsSync(link)) {
+		const broken = replaceableLink(pinned.path);
+		if (broken !== undefined) {
 			throw new Error(
-				`the built-in entry for ${spelling} leads through the link ${link}, which points at nothing; repair the link or remove it`,
+				`the built-in entry for ${spelling} leads through the link ${broken}, which points at nothing; repair the link or remove it`,
 			);
 		}
 		throw new Error(

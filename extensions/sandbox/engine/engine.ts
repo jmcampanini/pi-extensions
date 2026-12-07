@@ -20,6 +20,8 @@ export interface Launch {
 }
 
 export interface Engine {
+	/** The policy with what this machine's sandbox adds to it by itself. `launch` adds the same. */
+	applied(policy: SandboxPolicy): SandboxPolicy;
 	/** How to run `command` under `shellPath`, or Pi's default shell, inside a sandbox with the reach `policy` describes. */
 	launch(command: string, policy: SandboxPolicy, shellPath?: string): Launch;
 }
@@ -35,6 +37,7 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 		// macOS gives each user a temp folder outside /tmp, and mktemp and most tools use it.
 		const temp = realpathSync(tmpdir());
 		return {
+			applied: (policy) => withWritable(policy, temp),
 			launch: (command, policy, shellPath) => ({
 				file: SEATBELT,
 				args: ["-p", seatbeltProfile(withWritable(policy, temp)), ...inShell(command, shellPath)],
@@ -74,6 +77,7 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 	}
 
 	return {
+		applied: (policy) => policy,
 		launch: (command, policy, shellPath) => {
 			const { args, leftovers } = plan(policy);
 			return {

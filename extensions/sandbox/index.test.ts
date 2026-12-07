@@ -719,8 +719,43 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		expect(result).toEqual({ text: "done\n", isError: false });
 		expect(test.asked).toEqual([]);
-		expect(test.decisions[0]).toMatchObject({ decidedBy: "sandbox-by-default", access: "sandbox" });
+		expect(test.decisions[0]).toMatchObject({ decidedBy: "human", access: "sandbox" });
 	});
+
+	it("still lets a rule after the default stage deny an escalation for what the sandbox already gives", async () => {
+		const test = setup(
+			{
+				sandbox: {
+					stages: [
+						{ id: "sandbox-by-default", type: "sandbox-by-default" },
+						{ id: "late-rules", type: "rules", rules: [{ words: ["echo"], outcome: "deny", reason: "No echo." }] },
+						{ id: "human", type: "human" },
+					],
+				},
+			},
+			{ select: "Approve" },
+		);
+
+		await expect(
+			test.bash({ command: "echo hi", escalation: { reason: "read it", access: { read: ["/usr"] } } }),
+		).rejects.toThrow("Denied by late-rules. No echo.");
+	});
+
+	it.runIf(process.platform === "darwin")(
+		"asks nobody about an escalation to write the per-user temp folder, which the sandbox already opens",
+		async () => {
+			const test = setup({}, { select: "Deny" });
+			const temp = realpathSync(tmpdir());
+
+			const result = await test.bash({
+				command: "echo done",
+				escalation: { reason: "temp files", access: { write: [temp] } },
+			});
+
+			expect(result).toEqual({ text: "done\n", isError: false });
+			expect(test.asked).toEqual([]);
+		},
+	);
 
 	it.runIf(process.platform === "linux")(
 		"refuses a write path that does not exist before anyone is asked",
@@ -873,7 +908,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(test.decisions.map((decision) => decision.decidedBy)).toEqual([
 				"human",
 				"sandbox-by-default",
-				"sandbox-by-default",
+				"human",
 				"human",
 			]);
 		});
@@ -904,17 +939,22 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			const result = await test.bash({ command: `touch ${outside}/file` });
 			await test.command(`WRITE ${outside}`);
 			await test.command(`read "${outside}/with space"`);
+			await test.command("read ~/.ssh/sandbox-test-not-there");
 			await test.command("");
 
 			expect(result.isError).toBe(false);
 			expect(existsSync(join(outside, "file"))).toBe(true);
 			expect(test.asked).toEqual([]);
-			expect(test.grants).toEqual([{ write: [outside], read: [] }]);
+			expect(test.grants).toEqual([
+				{ write: [outside], read: [] },
+				{ write: [], read: [`${process.env.HOME}/.ssh/sandbox-test-not-there`] },
+			]);
 			expect(test.notified).toEqual([
 				`info: Sandboxed commands can write ${outside} for the rest of this session.`,
 				`info: Sandboxed commands can already write ${outside}.`,
 				`info: Sandboxed commands can already read ${outside}/with space.`,
-				`info: The sandbox is on. /sandbox off switches it.\nThis session can also write:\n  ${outside}`,
+				`info: Sandboxed commands can read ${process.env.HOME}/.ssh/sandbox-test-not-there for the rest of this session. It does not exist yet.`,
+				`info: The sandbox is on. /sandbox off switches it.\nThis session can also write:\n  ${outside}\nThis session can also read:\n  ${process.env.HOME}/.ssh/sandbox-test-not-there`,
 			]);
 		});
 
