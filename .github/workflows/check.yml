@@ -25,6 +25,7 @@ jobs:
         include:
           - name: check
             runner: ubuntu-latest
+            proc: own
           - name: check-macos
             runner: macos-latest
     steps:
@@ -50,6 +51,7 @@ jobs:
         id: check
         env:
           SANDBOX_TESTS: required
+          SANDBOX_PROC: ${{ matrix.proc }}
         run: mise run check
 
       - name: Verify check left the checkout unchanged
@@ -64,9 +66,28 @@ jobs:
           fi
 
   sandbox-sysbox:
-    name: sandbox-sysbox
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    continue-on-error: ${{ matrix.expect == 'informative' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: sandbox-sysbox-0.6
+            sysbox-version: 0.6.7
+            sysbox-sha256: b7ac389e5a19592cadf16e0ca30e40919516128f6e1b7f99e1cb4ff64554172e
+            expect: inherited
+          - name: sandbox-sysbox-0.7 (informative)
+            sysbox-version: 0.7.2
+            sysbox-sha256: 50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
+            expect: informative
+          - name: sandbox-sysbox-0.7, bubblewrap 0.13.1 (informative)
+            sysbox-version: 0.7.2
+            sysbox-sha256: 50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
+            bubblewrap-version: 0.13.1
+            bubblewrap-sha256: 0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d
+            expect: informative
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,8 +102,8 @@ jobs:
 
       - name: Install Sysbox
         env:
-          SYSBOX_VERSION: 0.6.7
-          SYSBOX_SHA256: b7ac389e5a19592cadf16e0ca30e40919516128f6e1b7f99e1cb4ff64554172e
+          SYSBOX_VERSION: ${{ matrix.sysbox-version }}
+          SYSBOX_SHA256: ${{ matrix.sysbox-sha256 }}
         run: |
           deb="$RUNNER_TEMP/sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb"
           curl -fsSL -o "$deb" "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VERSION}/sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb"
@@ -90,21 +111,32 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get install -y "$deb"
 
-      - name: Run the sandbox tests in a Sysbox container
+      - name: Download Bubblewrap source
+        if: ${{ matrix.bubblewrap-version }}
+        env:
+          BUBBLEWRAP_VERSION: ${{ matrix.bubblewrap-version }}
+          BUBBLEWRAP_SHA256: ${{ matrix.bubblewrap-sha256 }}
         run: |
-          node_dir=$(mise where node)
-          docker run --rm -i --runtime=sysbox-runc \
+          mkdir -p "$RUNNER_TEMP/bwrap"
+          tarball="$RUNNER_TEMP/bwrap/bubblewrap.tar.xz"
+          curl -fsSL -o "$tarball" "https://github.com/containers/bubblewrap/releases/download/v${BUBBLEWRAP_VERSION}/bubblewrap-${BUBBLEWRAP_VERSION}.tar.xz"
+          echo "$BUBBLEWRAP_SHA256  $tarball" | sha256sum -c -
+
+      - name: Run the sandbox tests in a Sysbox container
+        env:
+          SYSBOX_VERSION: ${{ matrix.sysbox-version }}
+          EXPECT: ${{ matrix.expect }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/bwrap"
+          docker run --rm --runtime=sysbox-runc \
+            -e SYSBOX_VERSION -e EXPECT \
             -v "$GITHUB_WORKSPACE:/src:ro" \
-            -v "$node_dir:/opt/node:ro" \
+            -v "$(mise where node):/opt/node:ro" \
+            -v "$RUNNER_TEMP/bwrap:/bwrap:ro" \
+            -v "$RUNNER_TEMP/out:/out" \
             ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb \
-            bash -euo pipefail -s <<'EOF'
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends bubblewrap ca-certificates git libatomic1 >/dev/null
-          bwrap --version
-          useradd -m -u 1000 tester
-          cp -a /src /home/tester/repo
-          chown -R tester: /home/tester/repo
-          cd /home/tester/repo
-          runuser -u tester -- env HOME=/home/tester PATH=/opt/node/bin:/usr/bin:/bin SANDBOX_TESTS=required \
-            node_modules/.bin/vitest run extensions/sandbox
-          EOF
+            bash /src/.github/sysbox/test-in-container.sh
+
+      - name: Summarize
+        if: ${{ always() }}
+        run: cat "$RUNNER_TEMP/out/summary.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
