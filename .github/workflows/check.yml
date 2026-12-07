@@ -64,25 +64,9 @@ jobs:
           fi
 
   sandbox-sysbox:
-    name: sandbox-sysbox (${{ matrix.setup }})
+    name: sandbox-sysbox
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - setup: control
-            sysbox-version: 0.7.2
-            sysbox-sha256: 50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
-          - setup: sysbox-0.6.7
-            sysbox-version: 0.6.7
-            sysbox-sha256: b7ac389e5a19592cadf16e0ca30e40919516128f6e1b7f99e1cb4ff64554172e
-          - setup: userns-remap
-            sysbox-version: 0.7.2
-            sysbox-sha256: 50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
-          - setup: immutable-remounts
-            sysbox-version: 0.7.2
-            sysbox-sha256: 50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,8 +81,8 @@ jobs:
 
       - name: Install Sysbox
         env:
-          SYSBOX_VERSION: ${{ matrix.sysbox-version }}
-          SYSBOX_SHA256: ${{ matrix.sysbox-sha256 }}
+          SYSBOX_VERSION: 0.6.7
+          SYSBOX_SHA256: b7ac389e5a19592cadf16e0ca30e40919516128f6e1b7f99e1cb4ff64554172e
         run: |
           deb="$RUNNER_TEMP/sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb"
           curl -fsSL -o "$deb" "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VERSION}/sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb"
@@ -106,26 +90,8 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo apt-get install -y "$deb"
 
-      - name: Turn on Docker userns-remap
-        if: ${{ matrix.setup == 'userns-remap' }}
-        run: |
-          sudo jq '. + {"userns-remap": "default"}' /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new
-          sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
-          sudo systemctl restart docker
-          docker info --format '{{ .SecurityOptions }}'
-
-      - name: Allow remounts of immutable mounts
-        if: ${{ matrix.setup == 'immutable-remounts' }}
-        run: |
-          sudo mkdir -p /etc/systemd/system/sysbox-fs.service.d
-          printf '[Service]\nExecStart=\nExecStart=/usr/bin/sysbox-fs --allow-immutable-remounts=true\n' | sudo tee /etc/systemd/system/sysbox-fs.service.d/override.conf
-          sudo systemctl daemon-reload
-          sudo systemctl restart sysbox-mgr sysbox-fs sysbox
-          ps -o args= -C sysbox-fs
-
       - name: Run the sandbox tests in a Sysbox container
         run: |
-          sysbox-runc --version | head -1
           node_dir=$(mise where node)
           docker run --rm -i --runtime=sysbox-runc \
             -v "$GITHUB_WORKSPACE:/src:ro" \
@@ -136,14 +102,6 @@ jobs:
           apt-get install -y -qq --no-install-recommends bubblewrap ca-certificates git libatomic1 >/dev/null
           bwrap --version
           useradd -m -u 1000 tester
-          echo "root mount: $(awk '$5 == "/" {print $6, $9}' /proc/self/mountinfo)"
-          for flags in "" "--unshare-pid" "--proc /proc" "--unshare-pid --proc /proc"; do
-            if out=$(runuser -u tester -- bwrap --ro-bind / / --dev /dev $flags true 2>&1); then
-              echo "bwrap variant [$flags]: ok"
-            else
-              echo "bwrap variant [$flags]: $out"
-            fi
-          done
           cp -a /src /home/tester/repo
           chown -R tester: /home/tester/repo
           cd /home/tester/repo
