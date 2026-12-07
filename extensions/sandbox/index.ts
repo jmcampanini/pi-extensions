@@ -356,6 +356,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		const now = resolvePolicy(settings, kept, where);
 		const problem = mode === "write" ? whyNotWritable(path, now.readOnly) : undefined;
 		const reach = modeAt(now.paths, path);
+		const exists = existsSync(path);
 		if (problem === "protected") {
 			ctx.ui.notify(
 				`${path} stays read-only in the sandbox whatever is opened. Only a command run with no sandbox can write there.`,
@@ -366,11 +367,11 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				`${path} does not exist, and the sandbox can open only paths that do, so nothing was opened.`,
 				"warning",
 			);
-		} else if (mode === "read" && !existsSync(path)) {
+		} else if (mode === "read" && !exists) {
 			ctx.ui.notify(`${path} does not exist, so nothing was opened.`, "warning");
 		} else if (reach === "write" || reach === mode) {
 			ctx.ui.notify(
-				`Sandboxed commands can already ${mode} ${path}.${existsSync(path) ? "" : " It does not exist yet."}`,
+				`Sandboxed commands can already ${mode} ${path}.${exists ? "" : " It does not exist yet."}`,
 				"info",
 			);
 		} else {
@@ -381,7 +382,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 					holdsHome
 						? " That takes in your home folder, with the files that run when a shell starts. A restart, /reload, /new, or /resume returns the session to what the settings say."
 						: ""
-				}${existsSync(path) ? "" : " It does not exist yet, so a command can create it."}${whileOff()}`,
+				}${exists ? "" : " It does not exist yet, so a command can create it."}${whileOff()}`,
 				holdsHome ? "warning" : "info",
 			);
 		}

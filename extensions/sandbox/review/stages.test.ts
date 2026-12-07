@@ -12,10 +12,7 @@ const PLAIN: ReviewRequest = {
 };
 const ESCALATED: ReviewRequest = {
 	...PLAIN,
-	escalation: {
-		reason: "needs the registry",
-		access: { network: true, write: ["~/.npm"], read: [] },
-	},
+	escalation: { reason: "needs the registry", access: { network: true, write: ["~/.npm"], read: [] } },
 };
 
 function human(answers: { select?: string; input?: string }) {
@@ -56,13 +53,7 @@ describe("the human stage", () => {
 		const { stage, asked } = human({ select: "Approve" });
 
 		await stage.review(
-			{
-				...PLAIN,
-				escalation: {
-					reason: "cache",
-					access: { network: false, write: ["~/.npm"], read: [] },
-				},
-			},
+			{ ...PLAIN, escalation: { reason: "cache", access: { network: false, write: ["~/.npm"], read: [] } } },
 			[],
 		);
 
