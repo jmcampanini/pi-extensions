@@ -33,8 +33,9 @@ const SANDBOX_DESCRIPTION = [
 	"The git folder's `config` and `hooks` and the project's `.pi` folder can be written only with \"full\".",
 	...(ON_MACOS
 		? [
-				'`open`, `osascript`, `pbcopy`, and `pbpaste` fail in the sandbox and need "full" too.',
-				'The keychain is closed in the sandbox, so a tool that keeps its login there, such as `gh`, is signed out and may call its token invalid: what it can do signed out needs only `network`, and what needs the login needs "full".',
+				'`open`, `pbcopy`, `pbpaste`, and an `osascript` script that controls another app or uses a scripting addition fail in the sandbox and need "full" too.',
+				'The keychain is closed in the sandbox, so a tool that keeps its login there, such as `gh` or git\'s `osxkeychain` credential helper, is signed out and may call its token invalid or ask for a username: what it can do signed out needs only `network`, and what needs the login needs "full".',
+				"Other system services are closed too, and a program that needs one fails in its own words with no sandbox hint: checking a certificate or a code signature, for one, fails as if it were untrusted until the command has `network`.",
 			]
 		: []),
 	"A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.",
@@ -101,7 +102,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		description: `${piBash.description} ${SANDBOX_DESCRIPTION}`,
 		promptGuidelines: [
 			...(piBash.promptGuidelines ?? []),
-			"Any bash command may be sent without `escalation`: the sandbox blocks only what it must, and the error then says so. Reading files outside the working directory needs no escalation. An `escalation` is never required before a first try. Sending one up front saves a failed try when the command plainly needs the network or writes outside the working directory and /tmp. Otherwise add it after the sandbox blocked the command.",
+			"Any bash command may be sent without `escalation`: the sandbox blocks only what it must, and the error usually says so. Reading files outside the working directory needs no escalation. An `escalation` is never required before a first try. Sending one up front saves a failed try when the command plainly needs the network or writes outside the working directory and /tmp. Otherwise add it after the sandbox blocked the command.",
 		],
 		parameters,
 		async execute(toolCallId, { command, timeout, escalation }, signal, onUpdate, ctx) {
