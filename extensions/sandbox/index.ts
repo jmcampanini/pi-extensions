@@ -9,6 +9,8 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 	getAgentDir,
+	parseArgs,
+	ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { type Engine, findEngine } from "./engine/engine.ts";
@@ -24,16 +26,29 @@ import {
 	resolvePolicy,
 	type SandboxPolicy,
 } from "./engine/policy.ts";
+import {
+	connectModel,
+	modelProblem,
+	PROMPT_ENTRY,
+	promptMark,
+	readTrustedFiles,
+	sessionEvidence,
+	type TrustedFiles,
+} from "./host.ts";
+import { isVerdict, type ReviewerHost } from "./review/model.ts";
 import { type Escalation, PIPELINE, review } from "./review/review.ts";
 import { run } from "./engine/run.ts";
 import {
+	DEFAULT_INSTRUCTION_FILE,
 	missingPaths,
+	type ModelStageSettings,
 	readSandboxSettings,
 	type SandboxSettings,
 	sandboxEnabled,
 	settingsFileProblem,
 } from "./settings.ts";
-import { buildStages, type Prompter } from "./review/stages.ts";
+import type { Prompter } from "./review/human.ts";
+import { buildStages } from "./review/stages.ts";
 
 /** Custom session entry that records each decision with the context the stages left. */
 export const DECISION_ENTRY = "sandbox-decision";
@@ -48,6 +63,18 @@ export const GRANT_ENTRY = "sandbox-grant";
 export const NETWORK_ENTRY = "sandbox-network";
 
 const COMMAND_WORDS = ["on", "off", "write", "read", "network", "network off", "network on"];
+
+/** Follows every denial, whichever stage made it. */
+const NO_WORKAROUND =
+	"Do not attempt the same outcome through a workaround or indirect execution. Proceed only with a materially safer alternative, or after the user explicitly approves this action knowing the risk. Otherwise stop and ask the user.";
+
+/** Follows a denial at critical risk, which the user's approval does not undo. */
+const NO_WORKAROUND_NOR_APPROVAL =
+	"Do not attempt the same outcome through a workaround or indirect execution. The user's approval does not clear a critical rating, so do not ask for it. Proceed only with a materially safer alternative. Otherwise stop and tell the user what was denied.";
+
+/** Follows a denial that came from a review failing, which says nothing about the command. */
+const REVIEW_FAILED =
+	"The review failed before any stage made a final decision, so this is no judgment of the command. Do not work around it. Tell the user what failed, so that they can fix it.";
 
 const ON_MACOS = process.platform === "darwin";
 
@@ -126,6 +153,17 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		return "problem" in loaded || sessionNetwork === undefined ? loaded : { ...loaded, network: sessionNetwork };
 	};
 
+	const instructionFiles = new Map<string, TrustedFiles>();
+	const instructionFilesOf = (stage: ModelStageSettings, ctx: ExtensionContext): TrustedFiles => {
+		const known = instructionFiles.get(stage.id);
+		if (known !== undefined) return known;
+		const read = readTrustedFiles(stage.files, placeOf(ctx), () => userTrustsProject(ctx));
+		instructionFiles.set(stage.id, read);
+		return read;
+	};
+	const modelStages = (settings: SandboxSettings): ModelStageSettings[] =>
+		settings.stages.filter((stage) => stage.type === "model");
+
 	// The `enabled` setting and /sandbox move this switch. Every call reads it as the call starts, because Pi can
 	// still be holding the tool it was given before a switch.
 	let on = true;
@@ -191,14 +229,39 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 						input: (title, placeholder) => ctx.ui.input(title, placeholder, dismissedBy),
 					}
 				: undefined;
+			const host: ReviewerHost = {
+				evidence: () => sessionEvidence(ctx.sessionManager.getBranch(), toolCallId),
+				trustedFiles: (stage) => {
+					const read = instructionFilesOf(stage, ctx);
+					if ("problem" in read) throw new Error(read.problem);
+					return read.files;
+				},
+				connect: (model) => connectModel(ctx, model),
+				progress: (message) => onUpdate?.({ content: [{ type: "text", text: message }], details: undefined }),
+				cancelled: signal,
+			};
 			const request = { id: randomUUID(), toolCallId, command, cwd: ctx.cwd, escalation: asked };
-			const decision = await review(request, buildStages(settings.stages, prompter));
+			const decision = await review(request, buildStages(settings.stages, prompter, host));
 			if (signal?.aborted) throw new Error("Command aborted");
 			pi.appendEntry(DECISION_ENTRY, decision);
 			if (decision.decision === "deny") {
+				const verdict = decision.context.findLast((entry) => entry.stage === decision.decidedBy)?.data;
+				const critical = isVerdict(verdict) && verdict.risk_level === "critical";
+				if (isVerdict(verdict)) {
+					const wayPast = critical
+						? "Telling the model you approve it does not clear a critical rating. To run it anyway, turn the sandbox off with /sandbox off."
+						: "To run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.";
+					tell(
+						ctx,
+						`${decision.decidedBy} denied a command (risk ${verdict.risk_level}, authorization ${verdict.user_authorization}). ${decision.reason}\n${wayPast}`,
+						"warning",
+					);
+				}
 				const nobodyToAsk = decision.decidedBy === PIPELINE && !ctx.hasUI;
+				const closing =
+					decision.failed === true ? REVIEW_FAILED : critical ? NO_WORKAROUND_NOR_APPROVAL : NO_WORKAROUND;
 				throw new Error(
-					`Denied by ${decision.decidedBy}. ${decision.reason}${nobodyToAsk ? " Pi has no screen to ask the user on in this mode, so only a rule can approve an escalation." : ""}`,
+					`Denied by ${decision.decidedBy}. ${decision.reason}${nobodyToAsk ? " Pi has no screen to ask the user on in this mode, so only a rule or a model can approve an escalation." : ""}\n${closing}`,
 				);
 			}
 
@@ -282,7 +345,34 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 		// Asked for here even with no screen to show a problem on, so that the settings files are looked at now.
 		const settings = settingsFor(ctx);
-		if (!ctx.hasUI) return;
+		instructionFiles.clear();
+		const notes: string[] = [];
+		for (const stage of "problem" in settings ? [] : modelStages(settings)) {
+			const read = instructionFilesOf(stage, ctx);
+			const failsBecause = (problem: string): void =>
+				tell(ctx, `The ${stage.id} stage will fail every review, because ${problem}.`, "warning");
+			const unusableModel = modelProblem(ctx, stage.model);
+			if (unusableModel !== undefined) failsBecause(unusableModel);
+			if ("problem" in read) {
+				failsBecause(read.problem);
+				continue;
+			}
+			if (read.untrusted.length > 0) {
+				notes.push(
+					`The ${stage.id} stage reviews without these instruction files, because you have not trusted this project:${listed(read.untrusted)}\nTrust the project with /trust, and it reads them from the next /reload or session on.`,
+				);
+			}
+			const misnamed = read.missing.filter((path) => path !== DEFAULT_INSTRUCTION_FILE);
+			if (misnamed.length > 0) {
+				notes.push(
+					`The ${stage.id} stage reviews without these instruction files, because nothing has their name, so check their spelling:${listed(misnamed)}`,
+				);
+			}
+		}
+		if (!ctx.hasUI) {
+			if (notes.length > 0) console.error(notes.join("\n"));
+			return;
+		}
 		if ("problem" in settings && on) {
 			ctx.ui.notify(`Nothing runs, because ${settings.problem}`, "error");
 		} else if ("problem" in settings) {
@@ -297,12 +387,20 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 		const missing = missingPaths(pi.getSettings() as Record<string, unknown>, placeOf(ctx));
 		if (missing.length > 0) {
-			ctx.ui.notify(
+			notes.push(
 				`These sandbox.paths entries name a path that does not exist, so check their spelling:${listed(missing)}${
 					process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
 				}`,
-				"info",
 			);
+		}
+		if (notes.length > 0) ctx.ui.notify(notes.join("\n"), "info");
+	});
+
+	pi.on("input", (event, ctx) => {
+		if (event.source === "extension") return;
+		const settings = settingsFor(ctx);
+		if (!("problem" in settings) && modelStages(settings).length > 0) {
+			pi.appendEntry(PROMPT_ENTRY, promptMark(event.text));
 		}
 	});
 
@@ -534,6 +632,27 @@ function resolveEscalation(
 function whyNotWritable(path: string, readOnly: readonly ProtectedPath[]): "missing" | "protected" | undefined {
 	if (process.platform === "linux" && !existsSync(path)) return "missing";
 	return isProtected(path, readOnly) ? "protected" : undefined;
+}
+
+/** Says something to the user: on the screen when Pi has one, and otherwise on the error stream, as in print mode. */
+function tell(ctx: ExtensionContext, message: string, level: "info" | "warning"): void {
+	if (ctx.hasUI) ctx.ui.notify(message, level);
+	else console.error(message);
+}
+
+/**
+ * Whether the user decided to trust this project: Pi saved their yes for it, or they started Pi in it with
+ * --approve. Pi's own answer is not enough. It is also yes for a folder that holds nothing needing the
+ * decision, such as a fresh clone with only an AGENTS.md, and for a subagent child, which runs in this process
+ * with its parent's answer and may be in another folder altogether.
+ */
+function userTrustsProject(ctx: { cwd: string; isProjectTrusted(): boolean }): boolean {
+	if (!ctx.isProjectTrusted()) return false;
+	const where = placeOf(ctx);
+	const approvedAtStart =
+		parseArgs(process.argv.slice(2)).projectTrustOverride === true &&
+		isInside(absolutePath(".", where), absolutePath(process.cwd(), where));
+	return approvedAtStart || new ProjectTrustStore(getAgentDir()).get(ctx.cwd) === true;
 }
 
 /** The settings files Pi loads here. It leaves out the project's file until the user trusts the project. */

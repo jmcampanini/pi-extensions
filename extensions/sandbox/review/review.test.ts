@@ -77,6 +77,34 @@ describe("review", () => {
 		});
 	});
 
+	it("saves what the deciding stage left next to what earlier stages left", async () => {
+		const verdict = { risk_level: "low" };
+		const stages = (decides: StageOutcome) => [
+			stage("lint", { outcome: "pass", context: "clean" }),
+			stage("model", decides),
+		];
+
+		const approved = await review(
+			REQUEST,
+			stages({ outcome: "approve", access: "full", reason: "fine", context: verdict }),
+		);
+		const denied = await review(REQUEST, stages({ outcome: "deny", reason: "risky", context: verdict }));
+
+		const context = [
+			{ stage: "lint", data: "clean" },
+			{ stage: "model", data: verdict },
+		];
+		expect(approved).toEqual({
+			requestId: "req-1",
+			decision: "approve",
+			access: "full",
+			decidedBy: "model",
+			reason: "fine",
+			context,
+		});
+		expect(denied).toEqual({ requestId: "req-1", decision: "deny", decidedBy: "model", reason: "risky", context });
+	});
+
 	it("denies when no stage decides", async () => {
 		expect(await review(REQUEST, [stage("rules", { outcome: "pass" })])).toEqual({
 			requestId: "req-1",
@@ -112,6 +140,20 @@ describe("review", () => {
 			decidedBy: "model",
 			reason: "The stage failed: model timed out",
 			context: [],
+			failed: true,
+		});
+	});
+
+	it("names the stages that failed when nobody decided after them", async () => {
+		expect(
+			await review(REQUEST, [stage("model", fails, { onError: "pass" }), stage("human", { outcome: "pass" })]),
+		).toEqual({
+			requestId: "req-1",
+			decision: "deny",
+			decidedBy: "pipeline",
+			reason: "No stage decided. The model stage failed: model timed out.",
+			context: [{ stage: "model", data: { error: "The stage failed: model timed out" } }],
+			failed: true,
 		});
 	});
 
@@ -124,7 +166,7 @@ describe("review", () => {
 		expect(decision).toMatchObject({
 			decision: "approve",
 			decidedBy: "human",
-			context: [{ stage: "model", data: { outcome: "deny", reason: "The stage failed: model timed out" } }],
+			context: [{ stage: "model", data: { error: "The stage failed: model timed out" } }],
 		});
 	});
 

@@ -15,7 +15,7 @@ Each `bash` call becomes a review request that passes through a pipeline of stag
 
 The first stage to approve or deny ends the review. When no stage decides, the request is denied.
 
-With the default settings a command the model sends normally runs in the sandbox and nobody is asked. When the sandbox blocks it, the error goes back to the model, which can send the command again with an `escalation`. An escalation is reviewed by the remaining stages, ending with you.
+With the default settings a command the model sends normally runs in the sandbox and nobody is asked. When the sandbox blocks it, the error goes back to the model, which can send the command again with an `escalation`. An escalation is reviewed by the remaining stages, ending with you. A [model stage](#model) placed before you decides most escalations without asking.
 
 
 ## The bash tool
@@ -70,7 +70,7 @@ Under a `sandbox` key in `~/.pi/agent/settings.json` or `.pi/settings.json`. A f
 - `paths` says what a sandboxed command may do with each path. See [Paths](#paths).
 - `stages` is the pipeline. Stage ids must be unique, and the list cannot be empty. A `stages` list you set replaces the default list, so repeat the stages you want to keep.
 
-Every stage entry also accepts `onError` (`"deny"` or `"pass"`, default `"deny"`), which says what a stage that throws counts as, and `contextOnly` (default `false`), which records the stage's approve or deny as context and lets the review continue.
+Every stage entry also accepts `onError` (`"deny"` or `"pass"`, default `"deny"`), which says what a stage that fails counts as, and `contextOnly` (default `false`), which records the stage's approve or deny as context and lets the review continue.
 
 While the sandbox is on, a setting that is present and wrong, including a misspelled key, stops every `bash` call with a message naming it, and the same message appears when a session starts. Nothing is dropped silently, because a dropped deny rule or a rule that falls back to `"full"` changes what runs without a sandbox. A settings file Pi could not load counts as wrong as well. Pi skips the whole file with one warning at startup when the file is not valid JSON or sits in a folder Pi cannot write its lock to, so the extension stops `bash` until the file is fixed and loaded again. The project's file is checked only when you trust the project, since Pi reads it only then. Pi reads settings when a session starts, so run `/reload` after a fix.
 
@@ -163,6 +163,7 @@ A wrong setting elsewhere in the section only raises a warning while the sandbox
 |---|---|
 | `rules` | Decides from the command's words, using the rules you write. |
 | `sandbox-by-default` | Approves a command that carries no escalation, to run in the default sandbox. Passes an escalation on. |
+| `model` | Asks a model to approve or deny, from your prompts, the commands run so far, and the command asked. See [Model](#model). |
 | `human` | Asks you to approve or deny, showing the access asked, with each path on its own line when there are several, the command, the model's reason, and what up to five earlier stages left as context. Paths are shown in full, and a long command or reason is cut so the question stays on screen, with a line that says how much was left out. Passes when Pi has no screen to ask on, as in print and JSON modes. |
 
 When you approve, the command runs with exactly the access that was asked. When the request names paths, a third choice, "Approve, and keep the paths for this session", also opens those paths for every later command in the session. It keeps the paths that were asked and never the network. The model is told which paths stay open. What the sandbox already gives is left out of an escalation before anyone reviews it, so the prompt shows only what is new. An escalation with nothing new is no escalation, and the command is reviewed as if it had been sent without one. When you deny, a second prompt takes an optional note, and the note becomes the reason the model receives. Dismissing the question denies without a note.
@@ -206,6 +207,72 @@ A plain line holds only commands made of literal words and quoted strings, joine
 An approving rule takes the whole line out of the default sandbox, helpers included, so grant the narrowest `access` that works.
 
 
+### Model
+
+A model stage sends the request to a model, and the model approves or denies it. Put the stage after `sandbox-by-default` and before `human`. It then reviews escalations only, and you are asked about nothing it decides.
+
+```json
+{
+  "sandbox": {
+    "stages": [
+      { "id": "sandbox-by-default", "type": "sandbox-by-default" },
+      {
+        "id": "reviewer",
+        "type": "model",
+        "model": "openai/codex-auto-review",
+        "content": ["Repositories under github.com/me are mine and trusted."]
+      },
+      { "id": "human", "type": "human" }
+    ]
+  }
+}
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `model` | none, required | The model that reviews, written `provider/id`. Pi must know the model and hold credentials for its provider. |
+| `files` | `["AGENTS.md"]` | Instruction files the reviewer trusts as your own word. Paths may start with `~`, and relative paths are resolved against the working directory, so the default is the one `AGENTS.md` there. Pi itself also loads the `AGENTS.md` of folders above and your global one, and the reviewer reads those only when you list them. A file that does not exist is left out, and so is a file of a project you have not trusted. A file that is there and cannot be read fails every review of the stage. |
+| `content` | `[]` | Rules of your own, each one sentence or so, added to the reviewer's policy. |
+
+The stage is written for `codex-auto-review`, the model OpenAI's Codex uses for the same job, and its policy is adapted from Codex's. Pi's model list leaves that model out, so add it to `~/.pi/agent/models.json` under the provider that serves it for you, then run `/reload`:
+
+```json
+{
+  "providers": {
+    "openai": {
+      "models": [
+        { "id": "codex-auto-review", "name": "Codex Auto Review", "reasoning": true, "contextWindow": 272000, "maxTokens": 10000 }
+      ]
+    }
+  }
+}
+```
+
+Each review is one request, built from the session as it stands. The reviewer reads, in this order:
+
+- its policy, with your `content` rules and your `files`
+- the prompts you typed or sent over RPC, which are the only part of the session that can authorize a command
+- every tool call and tool result, each cut to about 4,000 bytes, with the start and the end kept
+- what earlier stages left as context
+- the command, the access asked, and the model's reason, which counts as a claim
+
+It never reads what the agent wrote or thought. A message in your name that you did not type, such as one another extension sent, is shown to it as unverified. Each entry is written on one line with its line breaks escaped, and the reviewer is told which entries are your prompts, so that text inside a tool result does not pass for one.
+
+Of a long session it reads the newest part: up to about 80,000 bytes of your prompts, each cut to about 20,000, and up to about 40,000 bytes of tool entries. When one of the two fills up, the oldest half of it is left out at once, and the reviewer is told that entries are missing.
+
+The reviewer answers with a risk level (`low`, `medium`, `high`, or `critical`), how far your prompts authorize the command (`unknown`, `low`, `medium`, or `high`), an outcome, and one sentence of rationale. The policy allows low and medium risk, allows high risk only when you authorized the command at least in substance, and never allows critical risk. A rule of yours in `content` or in an instruction file that forbids a command denies it at any risk level. The stage holds an allow to those two limits itself, so an allow that breaks one becomes a denial.
+
+- An allow approves the command with exactly the access that was asked.
+- A denial is final. The rationale goes to the model as the reason, and Pi shows you the verdict. With `"contextOnly": true` the stage only advises: the next stage decides, and your prompt shows what the reviewer would have done.
+- A review that does not produce a whole verdict within three tries and 90 seconds fails the stage, and so does a model Pi cannot reach. With `"onError": "pass"` the request then goes on to the next stage. If it reaches a human stage and Pi has a screen, the prompt shows the failure. When the request ends up denied because of the failure, the model is told that the review failed and that this is no judgment of the command.
+
+To run a command the reviewer denied, tell the model in a prompt that you approve it. The retry is reviewed again, with your prompt as authorization. Two kinds of denial stay however you approve: a `critical` verdict, and a command that a rule of yours forbids outright, in `content` or in an instruction file. `/sandbox off`, an approve rule, or a change to your rule is the way past those.
+
+When a session starts, Pi names anything that keeps a model stage from working as set up: a model it cannot reach, an instruction file it cannot use, the files left out because the project is not trusted, and the files you listed that nothing has the name of. Where Pi has no screen, as in print mode, these notices and the notice of a denial go to the error stream.
+
+The verdict is saved with the decision. Each prompt you type is also marked in the session file with a `sandbox-user-prompt` entry that holds a hash of its text, which is how the reviewer tells your prompts from other messages.
+
+
 ## The sandbox
 
 A sandboxed command can read the whole machine except the paths set to `"deny"`, and can write only to the paths set to `"write"`. These additions are built in:
@@ -221,7 +288,7 @@ Access granted by an approval adds to this for one command and takes nothing awa
 
 ## What the model sees
 
-- A denial reads `Denied by <stage id>. <reason>`. When no stage decided, the stage id is `pipeline`.
+- A denial reads `Denied by <stage id>. <reason>`, followed by a line that tells the model to attempt no workaround, and to stop and ask you unless it has a materially safer alternative. After a `critical` verdict the line tells it that your approval does not help, so it stops and tells you unless it has a materially safer alternative. When no stage decided, the stage id is `pipeline`, and the reason names any stage that failed on the way. A denial that comes from a stage failing is followed instead by a line that says the review failed before any stage made a final decision.
 - When a sandboxed command fails and its output looks like a block, one line is appended, such as `This looks like a sandbox block on /home/me/.npm/_cacache. Re-send with an escalation if the command needs more access.`
 - When you keep an escalation's paths for the session, a note after the command's output lists them and says later commands need no escalation for them.
 - Context stays between the stages. The model never sees it.
@@ -252,9 +319,16 @@ Each decision is also saved in the session file as a `sandbox-decision` entry, w
 - From a repository's main checkout, `git worktree add` and `git worktree remove` need `"full"` access, because they write the records of other worktrees. In a linked worktree `git gc` finishes its work and prints an error about another worktree's `HEAD`, for the same reason.
 - macOS confinement is weaker than Linux. The Seatbelt profile allows whatever it has no rule for, and its rules cover files, the network, Mach service lookups, and Apple Events. With `network` granted, a macOS command can also connect to Unix sockets.
 
+- A model stage judges from what it is shown. It cannot open a script before the command runs it, look up where a variable is set, or check that a remote is yours, so say what is routine for you in `content`. It is a model, so text in a tool result can mislead it and it can be wrong. The sandbox still holds for everything an approved command was not granted.
+- A model stage sends your prompts, the session's tool calls and results, and its instruction files to the model's provider on every review, and each review is a model call that the command waits for.
+- A model stage reads its instruction files once, when the session starts, so an edit counts from the next session or `/reload`. A file over 32,000 bytes fails every review of the stage until it is shortened or taken out of `files`.
+- A model stage reads a project's instruction files only when you decided to trust the project: Pi holds your saved yes for it, which `/trust` gives, or you started Pi in it with `--approve`. Pi itself also counts a folder as trusted when nothing in it needs the decision, such as a fresh clone with only an `AGENTS.md`, and the stage leaves that folder's files out and says so when the session starts. After `/trust`, the files are read from the next `/reload` or session on.
+- A prompt counts as yours when you typed it or sent it over RPC and its text reached the session unchanged. Anything an extension loaded before this one added to the prompt counts as yours too, and so do the contents of a file attached with `@file` on Pi's command line. A prompt from before the model stage was set up, one that Pi expanded from a skill or a prompt template, and one an extension loaded after this one rewrote are shown to the reviewer as unverified.
+- The task a [subagent](../subagent/README.md) child receives arrives as a typed prompt, so in the child it counts as yours, although the parent model wrote it.
+
 Planned work is in [ROADMAP.md](ROADMAP.md).
 
 
 ## Development
 
-`index.ts` registers the tool, and `settings.ts` reads the settings. The `review` folder decides whether a command may run: `review.ts` is the pipeline, `stages.ts` builds the stages, and `rules.ts` with `shell.ts` holds rule matching. The `engine` folder confines the command that runs: `policy.ts` turns the settings, what the session added, and an access value into one rule for each path, `engine.ts` picks the sandbox for this machine, and `run.ts` starts it. `engine/linux` holds Bubblewrap's arguments and the socket filter, and `engine/macos` holds the Seatbelt profile. The tests in `index.test.ts` that run commands need a working sandbox and are skipped where there is none. CI sets `SANDBOX_TESTS=required` on its Linux and macOS runners, which makes a missing sandbox fail the run.
+`index.ts` registers the tool, and `settings.ts` reads the settings. The `review` folder decides whether a command may run: `review.ts` is the pipeline, `stages.ts` builds the stages, and each stage type has a file of its own: `sandbox-by-default.ts`, `human.ts`, `rules.ts` with `shell.ts` for rule matching, and `model.ts`. The model stage is `model.ts`, which asks and reads the verdict, `prompt.ts` and `evidence.ts`, which lay out what the reviewer reads, and `policy.ts`, the reviewer's instructions, adapted from the Codex CLI under the Apache License 2.0 in `CODEX-LICENSE`. `host.ts` gives that stage what it needs from Pi: the session, the instruction files, and the model call. The `engine` folder confines the command that runs: `policy.ts` turns the settings, what the session added, and an access value into one rule for each path, `engine.ts` picks the sandbox for this machine, and `run.ts` starts it. `engine/linux` holds Bubblewrap's arguments and the socket filter, and `engine/macos` holds the Seatbelt profile. The tests in `index.test.ts` that run commands need a working sandbox and are skipped where there is none. CI sets `SANDBOX_TESTS=required` on its Linux and macOS runners, which makes a missing sandbox fail the run.

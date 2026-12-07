@@ -63,6 +63,41 @@ describe("readSandboxSettings", () => {
 		expect(read({ sandbox: { network: true } })).toEqual({ ...DEFAULTS, network: true });
 	});
 
+	it("reads a model stage, with AGENTS.md as the one instruction file unless the stage lists its own", () => {
+		const stages = (stage: object) =>
+			read({ sandbox: { stages: [{ id: "reviewer", type: "model", ...stage }] } }).stages;
+
+		expect(stages({ model: "openai/codex-auto-review" })).toEqual([
+			{
+				id: "reviewer",
+				type: "model",
+				onError: "deny",
+				contextOnly: false,
+				model: { provider: "openai", id: "codex-auto-review" },
+				files: ["AGENTS.md"],
+				content: [],
+			},
+		]);
+		expect(
+			stages({
+				model: "openrouter/openai/gpt-6-luna",
+				files: [],
+				content: ["My remotes are trusted."],
+				onError: "pass",
+			}),
+		).toEqual([
+			{
+				id: "reviewer",
+				type: "model",
+				onError: "pass",
+				contextOnly: false,
+				model: { provider: "openrouter", id: "openai/gpt-6-luna" },
+				files: [],
+				content: ["My remotes are trusted."],
+			},
+		]);
+	});
+
 	it("adds the paths the user names to the defaults, and lets one change a default however it is spelled", () => {
 		const settings = read({
 			sandbox: {
@@ -213,7 +248,36 @@ describe("readSandboxSettings", () => {
 			{ sandbox: { enabled: "false" } },
 			"sandbox.enabled must be true or false, written without quotes",
 		],
-		["an unknown stage type", { sandbox: { stages: [{ id: "a", type: "model" }] } }, "sandbox.stages[0].type must be"],
+		[
+			"an unknown stage type",
+			{ sandbox: { stages: [{ id: "a", type: "robot" }] } },
+			'sandbox.stages[0].type must be "rules", "sandbox-by-default", "human", or "model"',
+		],
+		[
+			"a model stage that names no model",
+			{ sandbox: { stages: [{ id: "a", type: "model" }] } },
+			'sandbox.stages[0].model must name the model that reviews, written provider/id, such as "openai/codex-auto-review"',
+		],
+		[
+			"a model named without its provider",
+			{ sandbox: { stages: [{ id: "a", type: "model", model: "codex-auto-review" }] } },
+			"sandbox.stages[0].model must name the model that reviews, written provider/id",
+		],
+		[
+			"a model on another kind of stage",
+			{ sandbox: { stages: [{ id: "a", type: "human", model: "openai/gpt-6-luna" }] } },
+			'sandbox.stages[0].model belongs only on a "model" stage',
+		],
+		[
+			"instruction files on another kind of stage",
+			{ sandbox: { stages: [{ id: "a", type: "rules", files: ["AGENTS.md"] }] } },
+			'sandbox.stages[0].files belongs only on a "model" stage',
+		],
+		[
+			"rules of the user's own that are not a list of strings",
+			{ sandbox: { stages: [{ id: "a", type: "model", model: "openai/gpt-6-luna", content: "be careful" }] } },
+			"sandbox.stages[0].content must be an array of strings",
+		],
 		["a stage with no id", { sandbox: { stages: [{ type: "human" }] } }, "sandbox.stages[0].id must be"],
 		[
 			"two stages with one id",
