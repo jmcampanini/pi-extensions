@@ -288,7 +288,7 @@ Access granted by an approval adds to this for one command and takes nothing awa
 
 ## What the model sees
 
-- A denial reads `Denied by <stage id>. <reason>`, followed by a line that tells the model to attempt no workaround, and to stop and ask you unless it has a materially safer alternative. After a `critical` verdict the line tells it that your approval does not help, so it stops and tells you. When no stage decided, the stage id is `pipeline`, and the reason names any stage that failed on the way. A denial that comes from a stage failing is followed instead by a line that says the review failed before any stage made a final decision.
+- A denial reads `Denied by <stage id>. <reason>`, followed by a line that tells the model to attempt no workaround, and to stop and ask you unless it has a materially safer alternative. After a `critical` verdict the line tells it that your approval does not help, so it stops and tells you unless it has a materially safer alternative. When no stage decided, the stage id is `pipeline`, and the reason names any stage that failed on the way. A denial that comes from a stage failing is followed instead by a line that says the review failed before any stage made a final decision.
 - When a sandboxed command fails and its output looks like a block, one line is appended, such as `This looks like a sandbox block on /home/me/.npm/_cacache. Re-send with an escalation if the command needs more access.`
 - When you keep an escalation's paths for the session, a note after the command's output lists them and says later commands need no escalation for them.
 - Context stays between the stages. The model never sees it.
