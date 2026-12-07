@@ -16,7 +16,8 @@ export interface ReviewRequest {
 }
 
 export type StageOutcome =
-	| { outcome: "approve"; access: Access; reason: string }
+	/** `keepPaths` asks that the paths in `access` stay open for the rest of the session. */
+	| { outcome: "approve"; access: Access; reason: string; keepPaths?: true }
 	| { outcome: "deny"; reason: string }
 	| { outcome: "pass"; context?: unknown };
 
@@ -38,7 +39,7 @@ export interface Stage {
 }
 
 export type Decision = { requestId: string; decidedBy: string; reason: string; context: ContextEntry[] } & (
-	| { decision: "approve"; access: Access }
+	| { decision: "approve"; access: Access; keepPaths?: true }
 	| { decision: "deny" }
 );
 
@@ -58,7 +59,14 @@ export async function review(request: ReviewRequest, stages: readonly Stage[]): 
 		} else if (stage.contextOnly) {
 			context.push({ stage: stage.id, data: outcome });
 		} else if (outcome.outcome === "approve") {
-			return { ...decided, decision: "approve", decidedBy: stage.id, reason: outcome.reason, access: outcome.access };
+			return {
+				...decided,
+				decision: "approve",
+				decidedBy: stage.id,
+				reason: outcome.reason,
+				access: outcome.access,
+				...(outcome.keepPaths === true ? { keepPaths: true } : {}),
+			};
 		} else {
 			return { ...decided, decision: "deny", decidedBy: stage.id, reason: outcome.reason };
 		}

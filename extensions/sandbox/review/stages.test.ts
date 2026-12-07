@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReviewRequest } from "./review.ts";
-import { DEFAULT_SANDBOX_SETTINGS } from "../settings.ts";
+import { DEFAULT_STAGES } from "../settings.ts";
 import { buildStages, type Prompter } from "./stages.ts";
 
 const PLAIN: ReviewRequest = {
@@ -16,10 +16,11 @@ const ESCALATED: ReviewRequest = {
 };
 
 function human(answers: { select?: string; input?: string }) {
-	const asked: { select: string[]; input: string[] } = { select: [], input: [] };
+	const asked: { select: string[]; choices: string[][]; input: string[] } = { select: [], choices: [], input: [] };
 	const prompter: Prompter = {
-		select: async (title) => {
+		select: async (title, options) => {
 			asked.select.push(title);
+			asked.choices.push(options);
 			return answers.select;
 		},
 		input: async (title) => {
@@ -32,7 +33,7 @@ function human(answers: { select?: string; input?: string }) {
 }
 
 describe("the sandbox-by-default stage", () => {
-	const [stage] = buildStages(DEFAULT_SANDBOX_SETTINGS.stages, undefined);
+	const [stage] = buildStages(DEFAULT_STAGES, undefined);
 
 	it("approves a command nobody escalated to run in the sandbox", async () => {
 		expect(await stage!.review(PLAIN, [])).toEqual({
@@ -48,13 +49,26 @@ describe("the sandbox-by-default stage", () => {
 });
 
 describe("the human stage", () => {
-	it("shows the command, the access asked, the reason, and what earlier stages left", async () => {
+	it("asks about one thing on one line", async () => {
+		const { stage, asked } = human({ select: "Approve" });
+
+		await stage.review(
+			{ ...PLAIN, escalation: { reason: "cache", access: { network: false, write: ["~/.npm"], read: [] } } },
+			[],
+		);
+
+		expect(asked.select).toEqual([
+			"Run this command with the sandbox plus write ~/.npm?\n\nnpm install\n\nReason: cache",
+		]);
+	});
+
+	it("shows the command, each thing asked on its own line, the reason, and what earlier stages left", async () => {
 		const { stage, asked } = human({ select: "Approve" });
 
 		const outcome = await stage.review(ESCALATED, [{ stage: "classifier", data: { risk: "low" } }]);
 
 		expect(asked.select).toEqual([
-			'Run this command with the sandbox plus network; write ~/.npm?\n\nnpm install\n\nReason: needs the registry\nclassifier: {"risk":"low"}',
+			'Run this command with the sandbox plus all of this?\n  network\n  write ~/.npm\n\nnpm install\n\nReason: needs the registry\nclassifier: {"risk":"low"}',
 		]);
 		expect(outcome).toEqual({ outcome: "approve", access: ESCALATED.escalation!.access, reason: "approved by user" });
 		expect(asked.input).toEqual([]);
@@ -91,6 +105,31 @@ describe("the human stage", () => {
 			`Reason: ${"r".repeat(300)}`,
 			"… 100 more characters not shown here",
 		]);
+	});
+
+	it("offers to keep the paths for the session when the escalation names any, and says so when the user takes it", async () => {
+		const { stage, asked } = human({ select: "Approve, and keep the paths for this session" });
+
+		const outcome = await stage.review(ESCALATED, []);
+
+		expect(asked.choices).toEqual([["Approve", "Approve, and keep the paths for this session", "Deny"]]);
+		expect(outcome).toEqual({
+			outcome: "approve",
+			access: ESCALATED.escalation!.access,
+			reason: "approved by user for the session",
+			keepPaths: true,
+		});
+	});
+
+	it.each([
+		["no sandbox", "full" as const],
+		["the network alone", { network: true, write: [], read: [] }],
+	])("offers only to approve or deny an escalation for %s", async (_name, access) => {
+		const { stage, asked } = human({ select: "Approve" });
+
+		await stage.review({ ...PLAIN, escalation: { reason: "needs it", access } }, []);
+
+		expect(asked.choices).toEqual([["Approve", "Deny"]]);
 	});
 
 	it("denies with the note the user types", async () => {

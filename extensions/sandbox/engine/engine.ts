@@ -20,6 +20,8 @@ export interface Launch {
 }
 
 export interface Engine {
+	/** The policy with what this machine's sandbox adds to it by itself. `launch` adds the same. */
+	applied(policy: SandboxPolicy): SandboxPolicy;
 	/** How to run `command` under `shellPath`, or Pi's default shell, inside a sandbox with the reach `policy` describes. */
 	launch(command: string, policy: SandboxPolicy, shellPath?: string): Launch;
 }
@@ -35,9 +37,10 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 		// macOS gives each user a temp folder outside /tmp, and mktemp and most tools use it.
 		const temp = realpathSync(tmpdir());
 		return {
+			applied: (policy) => withWritable(policy, temp),
 			launch: (command, policy, shellPath) => ({
 				file: SEATBELT,
-				args: ["-p", seatbeltProfile({ ...policy, write: [...policy.write, temp] }), ...inShell(command, shellPath)],
+				args: ["-p", seatbeltProfile(withWritable(policy, temp)), ...inShell(command, shellPath)],
 				inputs: [],
 				cleanUp: () => {},
 			}),
@@ -62,7 +65,7 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 	const plan = (policy: SandboxPolicy) =>
 		planBubblewrap({ ...policy, readOnly: [...policy.readOnly, { path: bubblewrap, placeholder: "none" }] }, kindOf);
 
-	const empty = { network: false, write: [], denyRead: [], reopen: [], readOnly: [] };
+	const empty = { network: false, paths: [], readOnly: [] };
 	const trial = spawnSync(bubblewrap, ["--seccomp", "0", ...plan(empty).args, "true"], {
 		input: filter,
 		encoding: "utf8",
@@ -74,6 +77,7 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 	}
 
 	return {
+		applied: (policy) => policy,
 		launch: (command, policy, shellPath) => {
 			const { args, leftovers } = plan(policy);
 			return {
@@ -93,6 +97,12 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 			};
 		},
 	};
+}
+
+/** The policy with `path` writable, unless a rule of the policy already says what a command may do there. */
+function withWritable(policy: SandboxPolicy, path: string): SandboxPolicy {
+	if (policy.paths.some((rule) => isInside(path, rule.path))) return policy;
+	return { ...policy, paths: [{ path, mode: "write" }, ...policy.paths] };
 }
 
 function inShell(command: string, shellPath: string | undefined): string[] {

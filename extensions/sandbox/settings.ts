@@ -9,8 +9,10 @@ import {
 	readFileSync,
 	statSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { isRecord, isStringArray, parseAccess } from "./access.ts";
+import { type PathMode, type PathRule, type PinnedPath, pinPath, replaceableLink } from "./engine/policy.ts";
 import type { Rule } from "./review/rules.ts";
 
 export type StageSettings = { id: string; onError: "deny" | "pass"; contextOnly: boolean } & (
@@ -22,37 +24,71 @@ export type StageSettings = { id: string; onError: "deny" | "pass"; contextOnly:
 export interface SandboxSettings {
 	/** Whether a sandboxed command reaches the network without asking. */
 	network: boolean;
-	/** Paths a sandboxed command can write to. */
-	write: string[];
-	/** Paths a sandboxed command cannot read. */
-	denyRead: string[];
+	/** What a sandboxed command may do with each path the defaults and the user name. One rule to a path, each absolute. */
+	paths: PathRule[];
+	/** Every path these settings name, with the place it led to when they were read. */
+	pins: PinnedPath[];
 	/** The review pipeline, in order. */
 	stages: StageSettings[];
 }
 
-export const DEFAULT_SANDBOX_SETTINGS: SandboxSettings = {
-	network: false,
-	write: [".", "/tmp"],
-	denyRead: ["~/.ssh", "~/.aws", "~/.gnupg"],
-	stages: [
-		{ id: "sandbox-by-default", type: "sandbox-by-default", onError: "deny", contextOnly: false },
-		{ id: "human", type: "human", onError: "deny", contextOnly: false },
-	],
-};
+export const DEFAULT_STAGES: StageSettings[] = [
+	{ id: "sandbox-by-default", type: "sandbox-by-default", onError: "deny", contextOnly: false },
+	{ id: "human", type: "human", onError: "deny", contextOnly: false },
+];
+
+/** The paths a sandbox has rules for before the user adds any, as the settings would spell them. */
+function defaultPaths(): Record<string, PathMode> {
+	return {
+		".": "write",
+		"/tmp": "write",
+		"~/.ssh": "deny",
+		"~/.aws": "deny",
+		"~/.gnupg": "deny",
+		[join(getAgentDir(), "auth.json")]: "deny",
+		"~/.config/gh/hosts.yml": "deny",
+	};
+}
+
+/** Resolves a path the user wrote in the setting `at`, which must not lead through a link a command could replace. */
+type Written = (path: string, at: string) => string;
 
 /**
  * Reads the `sandbox` key of Pi's merged settings. A missing field keeps its default. A field that is present
  * and wrong throws, because a rule that is silently dropped or widened changes what runs without a sandbox.
  */
-export function readSandboxSettings(settings: Record<string, unknown>): SandboxSettings {
-	if (settings.sandbox === undefined) return DEFAULT_SANDBOX_SETTINGS;
+export function readSandboxSettings(
+	settings: Record<string, unknown>,
+	where: { cwd: string; home: string },
+): SandboxSettings {
+	const pins: PinnedPath[] = [];
+	const pin = (path: string): PinnedPath => {
+		const pinned = pinPath(path, where);
+		pins.push(pinned);
+		return pinned;
+	};
+	const written: Written = (path, at) => {
+		const pinned = pin(path);
+		const link = replaceableLink(pinned.spelled);
+		if (link !== undefined) {
+			throw new Error(
+				`${at} leads through the link ${link}, which a command could point somewhere else to move this access; ${
+					pinned.path === pinned.spelled ? "write the path without the link" : `name ${pinned.path} instead`
+				}`,
+			);
+		}
+		return pinned.path;
+	};
 
-	const section = object(settings.sandbox, "sandbox", ["enabled", "network", "write", "denyRead", "stages"]);
+	const section =
+		settings.sandbox === undefined
+			? {}
+			: object(settings.sandbox, "sandbox", ["enabled", "network", "paths", "stages"]);
 	if (section.enabled !== undefined) boolean(section.enabled, "sandbox.enabled");
 	const stages =
 		section.stages === undefined
-			? DEFAULT_SANDBOX_SETTINGS.stages
-			: array(section.stages, "sandbox.stages").map(readStage);
+			? DEFAULT_STAGES
+			: array(section.stages, "sandbox.stages").map((stage, index) => readStage(stage, index, written));
 
 	if (stages.length === 0)
 		throw new Error("sandbox.stages is empty, so nothing could ever be approved; list at least one stage");
@@ -60,11 +96,65 @@ export function readSandboxSettings(settings: Record<string, unknown>): SandboxS
 	if (duplicate) throw new Error(`sandbox.stages has two stages with the id "${duplicate.id}"`);
 
 	return {
-		network: optional(section.network, "sandbox.network", boolean) ?? DEFAULT_SANDBOX_SETTINGS.network,
-		write: optional(section.write, "sandbox.write", strings) ?? DEFAULT_SANDBOX_SETTINGS.write,
-		denyRead: optional(section.denyRead, "sandbox.denyRead", strings) ?? DEFAULT_SANDBOX_SETTINGS.denyRead,
+		network: optional(section.network, "sandbox.network", boolean) ?? false,
+		paths: readPaths(section.paths, pin, written),
+		pins,
 		stages,
 	};
+}
+
+/**
+ * The default rules with the user's on top. Pi has already merged the project's `paths` into the global ones key
+ * by key, so one path spelled two ways with different access can only be reported, never ordered. Nobody can
+ * respell a default, so a default that leads through a replaceable link holds only once the user names the place
+ * it leads to.
+ */
+function readPaths(raw: unknown, pin: (path: string) => PinnedPath, written: Written): PathRule[] {
+	if (raw !== undefined && !isRecord(raw)) throw new Error("sandbox.paths must be an object");
+	const defaults = Object.entries(defaultPaths()).map(([spelling, mode]) => ({
+		spelling,
+		mode,
+		pinned: pin(spelling),
+	}));
+	const modes = new Map<string, PathMode>(defaults.map(({ pinned, mode }) => [pinned.path, mode]));
+
+	const spelled = new Map<string, string>();
+	for (const [spelling, mode] of Object.entries(raw ?? {})) {
+		const at = `sandbox.paths[${JSON.stringify(spelling)}]`;
+		if (mode !== "write" && mode !== "read" && mode !== "deny") {
+			throw new Error(`${at} must be "write", "read", or "deny", and it is ${JSON.stringify(mode)}`);
+		}
+		const path = written(spelling, at);
+		const other = spelled.get(path);
+		if (other !== undefined && modes.get(path) !== mode) {
+			throw new Error(
+				`sandbox.paths[${JSON.stringify(other)}] and ${at} are both ${path}, with different access; keep one`,
+			);
+		}
+		spelled.set(path, spelling);
+		modes.set(path, mode);
+	}
+
+	for (const { spelling, pinned } of defaults) {
+		const link = replaceableLink(pinned.spelled);
+		if (link === undefined || spelled.has(pinned.path)) continue;
+		const broken = replaceableLink(pinned.path);
+		if (broken !== undefined) {
+			throw new Error(
+				`the built-in entry for ${spelling} leads through the link ${broken}, which points at nothing; repair the link or remove it`,
+			);
+		}
+		throw new Error(
+			`the built-in entry for ${spelling} leads through the link ${link}, which a command could point somewhere else; add an entry for ${pinned.path} to sandbox.paths to say that this is the place it means`,
+		);
+	}
+	return [...modes].map(([path, mode]) => ({ path, mode }));
+}
+
+/** The `paths` entries whose path does not exist, as the user spelled them. A misspelled path looks like this. */
+export function missingPaths(settings: Record<string, unknown>, where: { cwd: string; home: string }): string[] {
+	const paths = isRecord(settings.sandbox) && isRecord(settings.sandbox.paths) ? settings.sandbox.paths : {};
+	return Object.keys(paths).filter((spelling) => !existsSync(pinPath(spelling, where).path));
 }
 
 /**
@@ -119,7 +209,7 @@ function readWithoutWaiting(path: string): string {
 	}
 }
 
-function readStage(raw: unknown, index: number): StageSettings {
+function readStage(raw: unknown, index: number, written: Written): StageSettings {
 	const at = `sandbox.stages[${index}]`;
 	const stage = object(raw, at, ["id", "type", "onError", "contextOnly", "rules"]);
 
@@ -141,7 +231,7 @@ function readStage(raw: unknown, index: number): StageSettings {
 				...common,
 				type: "rules",
 				rules: array(stage.rules === undefined ? [] : stage.rules, `${at}.rules`).map((rule, n) =>
-					readRule(rule, `${at}.rules[${n}]`),
+					readRule(rule, `${at}.rules[${n}]`, written),
 				),
 			};
 		case "sandbox-by-default":
@@ -152,7 +242,7 @@ function readStage(raw: unknown, index: number): StageSettings {
 	}
 }
 
-function readRule(raw: unknown, at: string): Rule {
+function readRule(raw: unknown, at: string, written: Written): Rule {
 	const rule = object(raw, at, ["words", "outcome", "access", "reason"]);
 
 	const words = rule.words;
@@ -171,7 +261,13 @@ function readRule(raw: unknown, at: string): Rule {
 			if (access === undefined) {
 				throw new Error(`${at}.access must be "sandbox", "full", or an object with network, write, and read`);
 			}
-			return { words, outcome: "approve", access };
+			if (typeof access === "string") return { words, outcome: "approve", access };
+			const pinned = (path: string): string => written(path, `${at}.access`);
+			return {
+				words,
+				outcome: "approve",
+				access: { ...access, write: access.write.map(pinned), read: access.read.map(pinned) },
+			};
 		}
 		case "deny": {
 			const reason = optional(rule.reason, `${at}.reason`, string);
@@ -209,10 +305,5 @@ function boolean(raw: unknown, at: string): boolean {
 
 function string(raw: unknown, at: string): string {
 	if (typeof raw !== "string") throw new Error(`${at} must be a string`);
-	return raw;
-}
-
-function strings(raw: unknown, at: string): string[] {
-	if (!isStringArray(raw)) throw new Error(`${at} must be an array of strings`);
 	return raw;
 }

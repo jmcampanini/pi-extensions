@@ -1,8 +1,35 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import {
+	accessSync,
+	closeSync,
+	constants,
+	fstatSync,
+	lstatSync,
+	openSync,
+	readlinkSync,
+	readSync,
+	realpathSync,
+	statSync,
+} from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import type { SpecificAccess } from "../access.ts";
 import type { SandboxSettings } from "../settings.ts";
+
+/** What a sandboxed command may do with a path: change it, only read it, or neither. */
+export type PathMode = "write" | "read" | "deny";
+
+export interface PathRule {
+	path: string;
+	mode: PathMode;
+}
+
+/** A path somebody named, and the place it led to when it was resolved. */
+export interface PinnedPath {
+	/** The path as it was named, made absolute, with its links left in. */
+	spelled: string;
+	/** The same path with every link resolved. */
+	path: string;
+}
 
 /** A path that stays read-only inside a writable one. */
 export interface ProtectedPath {
@@ -16,55 +43,137 @@ export interface ProtectedPath {
 /** What one sandboxed command may reach, as absolute paths with symlinks resolved. */
 export interface SandboxPolicy {
 	network: boolean;
-	/** Writable paths. Everything else is read-only. */
-	write: string[];
-	/** Paths the command cannot read. */
-	denyRead: string[];
-	/** Paths inside a `denyRead` entry that this command was granted. */
-	reopen: { path: string; writable: boolean }[];
+	/** One rule to a path. The deepest rule that holds a path decides, and a path no rule holds can only be read. */
+	paths: PathRule[];
 	/** Paths that stay read-only inside a writable one. No grant short of leaving the sandbox opens them. */
 	readOnly: ProtectedPath[];
 }
 
+const REACH: Record<PathMode, number> = { deny: 0, read: 1, write: 2 };
+
+/**
+ * The policy for one command: git's own folder, then the settings, then what `access` grants. A grant only ever
+ * adds reach, and it opens a hidden path only by naming that path or one inside it. The paths in `settings` and
+ * `access` are absolute already, and stay as they were resolved when they were read or asked for.
+ */
 export function resolvePolicy(
-	settings: Pick<SandboxSettings, "network" | "write" | "denyRead">,
+	settings: Pick<SandboxSettings, "network" | "paths">,
 	access: "sandbox" | SpecificAccess,
 	where: { cwd: string; home: string },
 ): SandboxPolicy {
 	const absolute = (path: string): string => absolutePath(path, where);
 
 	const granted = access === "sandbox" ? { network: false, write: [], read: [] } : access;
-	const grants = [
-		...granted.write.map((path) => ({ path: absolute(path), writable: true })),
-		...granted.read.map((path) => ({ path: absolute(path), writable: false })),
-	];
 	const git = gitPaths(absolute("."));
 	const readOnly: ProtectedPath[] = [{ path: absolute(CONFIG_DIR_NAME), placeholder: "folder" }, ...git.readOnly];
-	const denyRead = settings.denyRead
-		.map(absolute)
-		.filter((denied) => !grants.some((grant) => isInside(denied, grant.path)));
+
+	const modes = new Map<string, PathMode>(git.write.map((path) => [path, "write"]));
+	for (const rule of settings.paths) modes.set(rule.path, rule.mode);
+	for (const mode of ["write", "read"] as const) {
+		for (const path of granted[mode]) {
+			if (REACH[mode] > REACH[modeAt(rulesOf(modes), path)]) modes.set(path, mode);
+		}
+	}
 
 	return {
 		network: settings.network || granted.network,
-		write: unique([
-			...settings.write.map(absolute),
-			...git.write,
-			...grants.filter((grant) => grant.writable).map((grant) => grant.path),
-		]),
-		denyRead,
-		reopen: grants
-			.filter((grant) => denyRead.some((denied) => isInside(grant.path, denied)))
-			.map((grant) => ({
-				path: grant.path,
-				writable: grant.writable && !readOnly.some((kept) => isInside(grant.path, kept.path)),
-			})),
+		paths: rulesOf(modes).map((rule) =>
+			rule.mode === "write" && isProtected(rule.path, readOnly) ? { ...rule, mode: "read" } : rule,
+		),
 		readOnly,
 	};
 }
 
+function rulesOf(modes: ReadonlyMap<string, PathMode>): PathRule[] {
+	return [...modes].map(([path, mode]) => ({ path, mode }));
+}
+
+/** What the rules let a command do with `path`. */
+export function modeAt(rules: readonly PathRule[], path: string): PathMode {
+	const holding = rules.filter((rule) => isInside(path, rule.path));
+	return shallowFirst(holding).at(-1)?.mode ?? "read";
+}
+
+/** Entries in the order a sandbox applies them: one for a path comes after every one for a folder above it. */
+export function shallowFirst<T extends { path: string }>(entries: readonly T[]): T[] {
+	return entries.toSorted((a, b) => a.path.length - b.path.length);
+}
+
+/**
+ * A pinned path that no longer leads where it did, because a link at the path or above it is new or points
+ * elsewhere. A command can leave such a link in a folder it may write, and a rule resolved again would follow it.
+ */
+export function redirected(pins: readonly PinnedPath[]): { path: string; to: string } | undefined {
+	for (const { spelled, path } of pins) {
+		const to = canonical(spelled);
+		if (to !== path) return { path: spelled, to };
+	}
+	return undefined;
+}
+
+/** Whether `path` stays read-only whatever is granted. */
+export function isProtected(path: string, readOnly: readonly ProtectedPath[]): boolean {
+	return readOnly.some(
+		(kept) => isInside(path, kept.path) && !(kept.except !== undefined && isInside(path, kept.except)),
+	);
+}
+
 /** Expands a leading `~`, resolves a relative path against `cwd`, and resolves symlinks in the part that exists. */
+export function pinPath(path: string, where: { cwd: string; home: string }): PinnedPath {
+	const spelled = resolve(where.cwd, path === "~" || path.startsWith("~/") ? join(where.home, path.slice(1)) : path);
+	return { spelled, path: canonical(spelled) };
+}
+
+/**
+ * The first link on the way to `path` that a command could ever replace: one reached through a folder this user
+ * owns or can write, where the link or a folder above it can be swapped for another. A link with no such folder
+ * above it, such as `/tmp` on macOS, stays what it is. A rule whose path leads through a replaceable link would
+ * give its access to wherever a command later points that link.
+ */
+export function replaceableLink(path: string): string | undefined {
+	const pending = path.split(sep).filter((name) => name !== "");
+	let folder = "/";
+	let swappable = ownedOrWritable(folder);
+	for (let followed = 0; pending.length > 0;) {
+		const name = pending.shift();
+		if (name === undefined || name === ".") continue;
+		if (name === "..") {
+			folder = dirname(folder);
+			continue;
+		}
+
+		const next = join(folder, name);
+		const stats = lstatSync(next, { throwIfNoEntry: false });
+		if (stats === undefined) return undefined;
+		if (!stats.isSymbolicLink()) {
+			folder = next;
+			swappable ||= ownedOrWritable(folder);
+			continue;
+		}
+		if (swappable || ++followed > MOST_LINKS) return next;
+
+		const target = readlinkSync(next);
+		if (isAbsolute(target)) folder = "/";
+		pending.unshift(...target.split(sep).filter((part) => part !== ""));
+	}
+	return undefined;
+}
+
+/** More links than any real path chains together, so a loop of links ends the walk. */
+const MOST_LINKS = 40;
+
+function ownedOrWritable(folder: string): boolean {
+	if (statSync(folder).uid === process.getuid?.()) return true;
+	try {
+		accessSync(folder, constants.W_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 export function absolutePath(path: string, where: { cwd: string; home: string }): string {
-	return canonical(path === "~" || path.startsWith("~/") ? join(where.home, path.slice(1)) : resolve(where.cwd, path));
+	return pinPath(path, where).path;
 }
 
 export function isInside(path: string, folder: string): boolean {
@@ -151,8 +260,4 @@ function canonical(path: string): string {
 		const parent = dirname(path);
 		return parent === path ? path : join(canonical(parent), basename(path));
 	}
-}
-
-function unique(paths: string[]): string[] {
-	return [...new Set(paths)];
 }
