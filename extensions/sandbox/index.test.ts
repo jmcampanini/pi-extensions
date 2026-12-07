@@ -830,7 +830,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
 		expect(test.asked).toEqual([]);
 		expect(test.notified).toEqual([
-			"warning: reviewer denied a command (risk critical, authorization unknown). The command uploads credentials to a host the user never named.\nTo run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.",
+			"warning: reviewer denied a command (risk critical, authorization unknown). The command uploads credentials to a host the user never named.\nTelling the model you approve it does not clear a critical rating. /sandbox off or an approve rule runs it.",
 		]);
 	});
 
@@ -843,7 +843,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		const unattended = setup(REVIEWED({ ...missing, onError: "pass" }));
 		const call = { command: "echo ran", escalation: { reason: "why not", access: "full" } };
 		const reviewFailed =
-			"This is a failure of the review, and nobody judged the command. Do not work around it. Tell the user what failed, so that they can fix it.";
+			"The review failed before any stage made a final decision, so this is no judgment of the command. Do not work around it. Tell the user what failed, so that they can fix it.";
 
 		strict.start();
 		expect(strict.notified).toEqual([`warning: The reviewer stage will fail every review, because ${why}.`]);
@@ -873,10 +873,9 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 	});
 
 	it("says on the error stream what it would have shown on a screen, when Pi has none", async () => {
-		const written: string[] = [];
-		const stderr = vi.spyOn(process.stderr, "write").mockImplementation((text) => {
-			written.push(String(text));
-			return true;
+		const written: unknown[] = [];
+		const stderr = vi.spyOn(console, "error").mockImplementation((text) => {
+			written.push(text);
 		});
 		const test = setup(REVIEWED({ files: ["AGENTS.md", "RULEZ.md"] }));
 		writeFileSync(join(test.cwd, "AGENTS.md"), "Run the tests.\n");
@@ -889,9 +888,9 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		stderr.mockRestore();
 
 		expect(written).toEqual([
-			"The reviewer stage reviews without these instruction files, because you have not trusted this project:\n  AGENTS.md\nTrust the project with /trust, and it reads them from the next /reload or session on.\n",
-			"The reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  RULEZ.md\n",
-			"reviewer denied a command (risk low, authorization high). No.\nTo run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.\n",
+			"The reviewer stage reviews without these instruction files, because you have not trusted this project:\n  AGENTS.md\nTrust the project with /trust, and it reads them from the next /reload or session on.",
+			"The reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  RULEZ.md",
+			"reviewer denied a command (risk low, authorization high). No.\nTo run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.",
 		]);
 	});
 
@@ -936,6 +935,19 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(test.notified).toEqual([
 			"info: The reviewer stage reviews without these instruction files, because you have not trusted this project:\n  AGENTS.md\nTrust the project with /trust, and it reads them from the next /reload or session on.",
 			"info: The reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  CLAUDE.md",
+		]);
+	});
+
+	it("names both what is wrong with a stage's model and what is wrong with its instruction files", () => {
+		const cwd = trustedProject();
+		writeFileSync(join(cwd, "AGENTS.md"), "x".repeat(32_001));
+		const test = setupIn(cwd, REVIEWED({ model: "openai/missing" }), {});
+
+		test.start();
+
+		expect(test.notified).toEqual([
+			"warning: The reviewer stage will fail every review, because Pi has no model openai/missing. Check the stage's model setting, or add the model to models.json as the sandbox README shows, then run /reload.",
+			`warning: The reviewer stage will fail every review, because ${join(cwd, "AGENTS.md")} is 32001 bytes, more than the 32000 a reviewer reads. Shorten it or take it out of the stage's files.`,
 		]);
 	});
 

@@ -68,9 +68,9 @@ const COMMAND_WORDS = ["on", "off", "write", "read", "network", "network off", "
 const NO_WORKAROUND =
 	"Do not attempt the same outcome through a workaround or indirect execution. Proceed only with a materially safer alternative, or after the user explicitly approves this action knowing the risk. Otherwise stop and ask the user.";
 
-/** Follows a denial that came from a review failing, where nobody judged the command. */
+/** Follows a denial that came from a review failing, which says nothing about the command. */
 const REVIEW_FAILED =
-	"This is a failure of the review, and nobody judged the command. Do not work around it. Tell the user what failed, so that they can fix it.";
+	"The review failed before any stage made a final decision, so this is no judgment of the command. Do not work around it. Tell the user what failed, so that they can fix it.";
 
 const ON_MACOS = process.platform === "darwin";
 
@@ -243,9 +243,13 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			if (decision.decision === "deny") {
 				const verdict = decision.context.findLast((entry) => entry.stage === decision.decidedBy)?.data;
 				if (isVerdict(verdict)) {
+					const wayPast =
+						verdict.risk_level === "critical"
+							? "Telling the model you approve it does not clear a critical rating. /sandbox off or an approve rule runs it."
+							: "To run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.";
 					tell(
 						ctx,
-						`${decision.decidedBy} denied a command (risk ${verdict.risk_level}, authorization ${verdict.user_authorization}). ${decision.reason}\nTo run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.`,
+						`${decision.decidedBy} denied a command (risk ${verdict.risk_level}, authorization ${verdict.user_authorization}). ${decision.reason}\n${wayPast}`,
 						"warning",
 					);
 				}
@@ -338,9 +342,10 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		instructionFiles.clear();
 		for (const stage of "problem" in settings ? [] : modelStages(settings)) {
 			const read = instructionFilesOf(stage, ctx);
-			const problem = "problem" in read ? read.problem : modelProblem(ctx, stage.model);
-			if (problem !== undefined) {
-				tell(ctx, `The ${stage.id} stage will fail every review, because ${problem}.`, "warning");
+			for (const problem of [modelProblem(ctx, stage.model), "problem" in read ? read.problem : undefined]) {
+				if (problem !== undefined) {
+					tell(ctx, `The ${stage.id} stage will fail every review, because ${problem}.`, "warning");
+				}
 			}
 			if ("problem" in read) continue;
 			if (read.untrusted.length > 0) {
@@ -624,7 +629,7 @@ function whyNotWritable(path: string, readOnly: readonly ProtectedPath[]): "miss
 /** Says something to the user: on the screen when Pi has one, and otherwise on the error stream, as in print mode. */
 function tell(ctx: ExtensionContext, message: string, level: "info" | "warning"): void {
 	if (ctx.hasUI) ctx.ui.notify(message, level);
-	else process.stderr.write(`${message}\n`);
+	else console.error(message);
 }
 
 /**

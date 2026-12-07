@@ -264,9 +264,9 @@ The reviewer answers with a risk level (`low`, `medium`, `high`, or `critical`),
 
 - An allow approves the command with exactly the access that was asked.
 - A denial is final. The rationale goes to the model as the reason, and Pi shows you the verdict. With `"contextOnly": true` the stage only advises: the next stage decides, and your prompt shows what the reviewer would have done.
-- A review that does not produce a whole verdict within three tries and 90 seconds fails the stage, and so does a model Pi cannot reach. The model is told that the review failed and that nobody judged the command. With `"onError": "pass"` the request then goes on to the next stage, so you are asked where Pi has a screen to ask on.
+- A review that does not produce a whole verdict within three tries and 90 seconds fails the stage, and so does a model Pi cannot reach. With `"onError": "pass"` the request then goes on to the next stage, so you are asked where Pi has a screen to ask on, and your prompt shows the failure. When the request ends up denied because of the failure, the model is told that the review failed and that this is no judgment of the command.
 
-To run a command the reviewer denied, tell the model in a prompt that you approve it. The retry is reviewed again, with your prompt as authorization. Two kinds of denial stay whatever you say: a `critical` verdict, and a command that a `content` rule forbids outright. `/sandbox off`, an approve rule, or a change to your rule is the way past those.
+To run a command the reviewer denied, tell the model in a prompt that you approve it. The retry is reviewed again, with your prompt as authorization. Two kinds of denial stay however you approve: a `critical` verdict, and a command that a `content` rule forbids outright. `/sandbox off`, an approve rule, or a change to your rule is the way past those.
 
 When a session starts, Pi names anything that keeps a model stage from working as set up: a model it cannot reach, an instruction file it cannot use, the files left out because the project is not trusted, and the files you listed that nothing has the name of. Where Pi has no screen, as in print mode, these notices and the notice of a denial go to the error stream.
 
@@ -288,7 +288,7 @@ Access granted by an approval adds to this for one command and takes nothing awa
 
 ## What the model sees
 
-- A denial reads `Denied by <stage id>. <reason>`, followed by a line that tells the model to attempt no workaround, and to stop and ask you unless it has a materially safer alternative. When no stage decided, the stage id is `pipeline`, and the reason names any stage that failed on the way. A denial that comes from a stage failing is followed instead by a line that says the review failed and nobody judged the command.
+- A denial reads `Denied by <stage id>. <reason>`, followed by a line that tells the model to attempt no workaround, and to stop and ask you unless it has a materially safer alternative. When no stage decided, the stage id is `pipeline`, and the reason names any stage that failed on the way. A denial that comes from a stage failing is followed instead by a line that says the review failed before any stage made a final decision.
 - When a sandboxed command fails and its output looks like a block, one line is appended, such as `This looks like a sandbox block on /home/me/.npm/_cacache. Re-send with an escalation if the command needs more access.`
 - When you keep an escalation's paths for the session, a note after the command's output lists them and says later commands need no escalation for them.
 - Context stays between the stages. The model never sees it.
