@@ -49,13 +49,26 @@ describe("the sandbox-by-default stage", () => {
 });
 
 describe("the human stage", () => {
-	it("shows the command, the access asked, the reason, and what earlier stages left", async () => {
+	it("asks about one thing on one line", async () => {
+		const { stage, asked } = human({ select: "Approve" });
+
+		await stage.review(
+			{ ...PLAIN, escalation: { reason: "cache", access: { network: false, write: ["~/.npm"], read: [] } } },
+			[],
+		);
+
+		expect(asked.select).toEqual([
+			"Run this command with the sandbox plus write ~/.npm?\n\nnpm install\n\nReason: cache",
+		]);
+	});
+
+	it("shows the command, each thing asked on its own line, the reason, and what earlier stages left", async () => {
 		const { stage, asked } = human({ select: "Approve" });
 
 		const outcome = await stage.review(ESCALATED, [{ stage: "classifier", data: { risk: "low" } }]);
 
 		expect(asked.select).toEqual([
-			'Run this command with the sandbox plus network; write ~/.npm?\n\nnpm install\n\nReason: needs the registry\nclassifier: {"risk":"low"}',
+			'Run this command with the sandbox plus all of this?\n  network\n  write ~/.npm\n\nnpm install\n\nReason: needs the registry\nclassifier: {"risk":"low"}',
 		]);
 		expect(outcome).toEqual({ outcome: "approve", access: ESCALATED.escalation!.access, reason: "approved by user" });
 		expect(asked.input).toEqual([]);

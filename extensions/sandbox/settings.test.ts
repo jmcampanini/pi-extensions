@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { readSandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
+import { missingPaths, readSandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
 
 describe("readSandboxSettings", () => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-settings-where-")));
@@ -181,7 +181,7 @@ describe("readSandboxSettings", () => {
 		[
 			"a path that leads through a link a command could replace",
 			{ sandbox: { paths: { "~/.cache/pip": "write" } } },
-			`sandbox.paths["~/.cache/pip"] leads through the link ${join(home, ".cache")}, which a command could point somewhere else to move this access; write the path without the link`,
+			`sandbox.paths["~/.cache/pip"] leads through the link ${join(home, ".cache")}, which a command could point somewhere else to move this access; name ${join(root, "elsewhere/pip")} instead`,
 		],
 		[
 			"a rule's path that leads through a link a command could replace",
@@ -191,7 +191,7 @@ describe("readSandboxSettings", () => {
 		[
 			"a path with an access that is none of the three",
 			{ sandbox: { paths: { "~/.npm": "rw" } } },
-			'sandbox.paths["~/.npm"] must be "write", "read", or "deny"',
+			'sandbox.paths["~/.npm"] must be "write", "read", or "deny", and it is "rw"',
 		],
 		[
 			"one path spelled two ways with different access",
@@ -263,6 +263,21 @@ describe("readSandboxSettings", () => {
 		],
 	])("rejects %s", (_name, settings, message) => {
 		expect(() => read(settings)).toThrow(message);
+	});
+});
+
+describe("missingPaths", () => {
+	it("names the paths entries whose path does not exist, as they were spelled", () => {
+		const cwd = mkdtempSync(join(tmpdir(), "sandbox-settings-missing-"));
+		mkdirSync(join(cwd, "shared"));
+		const settings = { sandbox: { paths: { shared: "write", shraed: "write", "~/.kube": "deny", "/": "read" } } };
+
+		try {
+			expect(missingPaths(settings, { cwd, home: join(cwd, "home") })).toEqual(["shraed", "~/.kube"]);
+			expect(missingPaths({}, { cwd, home: cwd })).toEqual([]);
+		} finally {
+			rmSync(cwd, { recursive: true });
+		}
 	});
 });
 

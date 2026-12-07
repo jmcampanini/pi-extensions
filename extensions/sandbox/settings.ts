@@ -72,7 +72,9 @@ export function readSandboxSettings(
 		const link = replaceableLink(pinned.spelled);
 		if (link !== undefined) {
 			throw new Error(
-				`${at} leads through the link ${link}, which a command could point somewhere else to move this access; write the path without the link`,
+				`${at} leads through the link ${link}, which a command could point somewhere else to move this access; ${
+					pinned.path === pinned.spelled ? "write the path without the link" : `name ${pinned.path} instead`
+				}`,
 			);
 		}
 		return pinned.path;
@@ -118,7 +120,7 @@ function readPaths(raw: unknown, pin: (path: string) => PinnedPath, written: Wri
 	for (const [spelling, mode] of Object.entries(raw ?? {})) {
 		const at = `sandbox.paths[${JSON.stringify(spelling)}]`;
 		if (mode !== "write" && mode !== "read" && mode !== "deny") {
-			throw new Error(`${at} must be "write", "read", or "deny"`);
+			throw new Error(`${at} must be "write", "read", or "deny", and it is ${JSON.stringify(mode)}`);
 		}
 		const path = written(spelling, at);
 		const other = spelled.get(path);
@@ -145,6 +147,12 @@ function readPaths(raw: unknown, pin: (path: string) => PinnedPath, written: Wri
 		);
 	}
 	return [...modes].map(([path, mode]) => ({ path, mode }));
+}
+
+/** The `paths` entries whose path does not exist, as the user spelled them. A misspelled path looks like this. */
+export function missingPaths(settings: Record<string, unknown>, where: { cwd: string; home: string }): string[] {
+	const paths = isRecord(settings.sandbox) && isRecord(settings.sandbox.paths) ? settings.sandbox.paths : {};
+	return Object.keys(paths).filter((spelling) => !existsSync(pinPath(spelling, where).path));
 }
 
 /**

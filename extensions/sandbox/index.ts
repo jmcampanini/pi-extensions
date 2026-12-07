@@ -14,10 +14,25 @@ import { type Static, Type } from "typebox";
 import { type Engine, findEngine } from "./engine/engine.ts";
 import { sandboxBlockHint } from "./hint.ts";
 import type { SpecificAccess } from "./access.ts";
-import { absolutePath, isProtected, modeAt, type ProtectedPath, redirected, resolvePolicy } from "./engine/policy.ts";
+import {
+	absolutePath,
+	isInside,
+	isProtected,
+	modeAt,
+	type ProtectedPath,
+	redirected,
+	resolvePolicy,
+	type SandboxPolicy,
+} from "./engine/policy.ts";
 import { type Escalation, PIPELINE, review } from "./review/review.ts";
 import { run } from "./engine/run.ts";
-import { readSandboxSettings, type SandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
+import {
+	missingPaths,
+	readSandboxSettings,
+	type SandboxSettings,
+	sandboxEnabled,
+	settingsFileProblem,
+} from "./settings.ts";
 import { buildStages, type Prompter } from "./review/stages.ts";
 
 /** Custom session entry that records each decision with the context the stages left. */
@@ -32,7 +47,7 @@ export const GRANT_ENTRY = "sandbox-grant";
 /** Custom session entry that records each time the user switches the network on or off with /sandbox network. */
 export const NETWORK_ENTRY = "sandbox-network";
 
-const COMMAND_WORDS = ["on", "off", "write ", "read ", "network on", "network off"];
+const COMMAND_WORDS = ["on", "off", "write ", "read ", "network", "network on", "network off"];
 
 const ON_MACOS = process.platform === "darwin";
 
@@ -166,6 +181,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				}
 			}
 
+			// An escalation for what the sandbox already gives has nothing in it to review.
+			const adds = asked !== null && !(asked.access !== "full" && alreadyOpen(asked.access, byDefault));
+
 			const dismissedBy = signal === undefined ? {} : { signal };
 			const prompter: Prompter | undefined = ctx.hasUI
 				? {
@@ -173,7 +191,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 						input: (title, placeholder) => ctx.ui.input(title, placeholder, dismissedBy),
 					}
 				: undefined;
-			const request = { id: randomUUID(), toolCallId, command, cwd: ctx.cwd, escalation: asked };
+			const request = { id: randomUUID(), toolCallId, command, cwd: ctx.cwd, escalation: adds ? asked : null };
 			const decision = await review(request, buildStages(settings.stages, prompter));
 			if (signal?.aborted) throw new Error("Command aborted");
 			pi.appendEntry(DECISION_ENTRY, decision);
@@ -187,7 +205,8 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			if (decision.access === "full") {
 				return bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, call, signal, onUpdate, ctx);
 			}
-			if (decision.keepPaths === true && decision.access !== "sandbox") keep(decision.access);
+			const keptNow = decision.keepPaths === true && decision.access !== "sandbox" ? decision.access : undefined;
+			if (keptNow !== undefined) keep(keptNow);
 
 			const { shellPath, commandPrefix } = shellOptions(pi);
 			const policy = resolvePolicy(settings, withKept(kept, decision.access), where);
@@ -218,7 +237,15 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 			// The switch may have gone off while the command ran, and then there is no escalation to send.
 			const hint = result.isError && on ? sandboxBlockHint(textOf(result.content), policy) : undefined;
-			return hint === undefined ? result : { ...result, content: [...result.content, { type: "text", text: hint }] };
+			const notes = [
+				...(keptNow === undefined
+					? []
+					: [
+							`The user keeps ${describePaths(keptNow)} open for the rest of this session, so later commands need no escalation for them.`,
+						]),
+				...(hint === undefined ? [] : [hint]),
+			];
+			return { ...result, content: [...result.content, ...notes.map((text) => ({ type: "text" as const, text }))] };
 		},
 	});
 
@@ -233,7 +260,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	});
 
 	const showStatus = (ctx: ExtensionContext): void => {
-		ctx.ui.setStatus("sandbox", on ? (sessionNetwork === true ? "sandbox network on" : undefined) : "sandbox off");
+		const settings = settingsFor(ctx);
+		const network = !("problem" in settings) && settings.network;
+		ctx.ui.setStatus("sandbox", on ? (network ? "sandbox network on" : undefined) : "sandbox off");
 	};
 
 	const switchTo = (next: boolean, ctx: ExtensionContext): void => {
@@ -263,6 +292,17 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				"warning",
 			);
 		}
+		if ("problem" in settings) return;
+
+		const missing = missingPaths(pi.getSettings() as Record<string, unknown>, placeOf(ctx));
+		if (missing.length > 0) {
+			ctx.ui.notify(
+				`These sandbox.paths entries name a path that does not exist, so check their spelling:${listed(missing)}${
+					process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
+				}`,
+				"info",
+			);
+		}
 	});
 
 	/** Says whether the sandbox is on, and when it is on with nothing able to run, says that too. */
@@ -277,17 +317,33 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		}
 	};
 
-	/** What this session holds on top of the settings, as sentences that follow the state of the switch. */
-	const sessionExtras = (): string =>
+	/** What the session added on top of the settings, as text that follows the state of the switch. */
+	const sessionAdded = (): string =>
 		[
 			...(sessionNetwork === undefined ? [] : [` The network is ${sessionNetwork ? "on" : "off"} for this session.`]),
-			...(kept.write.length > 0 ? [` This session can also write ${LIST.format(kept.write)}.`] : []),
-			...(kept.read.length > 0 ? [` This session can also read ${LIST.format(kept.read)}.`] : []),
+			...(kept.write.length > 0 ? [`\nThis session can also write:${listed(kept.write)}`] : []),
+			...(kept.read.length > 0 ? [`\nThis session can also read:${listed(kept.read)}`] : []),
 		].join("");
+
+	/** What a sandboxed command has beyond the defaults while the sandbox is on: the network and what the session added. */
+	const beyondDefaults = (ctx: ExtensionContext): string => {
+		const settings = settingsFor(ctx);
+		const bySettings = sessionNetwork === undefined && !("problem" in settings) && settings.network;
+		return `${bySettings ? " The network is on, as the settings say." : ""}${sessionAdded()}`;
+	};
+
+	const state = (ctx: ExtensionContext): string => {
+		if (on) return `The sandbox is on. /sandbox off switches it.${beyondDefaults(ctx)}`;
+		const added = sessionAdded();
+		return `The sandbox is off. /sandbox on switches it.${added === "" ? "" : ` It comes back with what this session added.${added}`}`;
+	};
+
+	const whileOff = (): string => (on ? "" : " The sandbox is off now, so this counts once it is on again.");
 
 	const openPath = (mode: "write" | "read", asked: string, ctx: ExtensionContext): void => {
 		if (asked === "") {
-			ctx.ui.notify(`/sandbox ${mode} takes a path, as in /sandbox ${mode} ~/.cache/pip.`, "warning");
+			const example = mode === "write" ? "~/.cache/pip" : "~/.ssh/known_hosts";
+			ctx.ui.notify(`/sandbox ${mode} takes a path, as in /sandbox ${mode} ${example}.`, "warning");
 			return;
 		}
 		const settings = settingsFor(ctx);
@@ -312,7 +368,13 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			ctx.ui.notify(`Sandboxed commands can already ${mode} ${path}.`, "info");
 		} else {
 			keep({ write: [], read: [], [mode]: [path] });
-			ctx.ui.notify(`Sandboxed commands can ${mode} ${path} for the rest of this session.`, "info");
+			const holdsHome = mode === "write" && isInside(where.home, path);
+			ctx.ui.notify(
+				`Sandboxed commands can ${mode} ${path} for the rest of this session.${
+					holdsHome ? " That takes in your home folder, with the files that run when a shell starts." : ""
+				}${existsSync(path) ? "" : " It does not exist yet, so a command can create it."}${whileOff()}`,
+				holdsHome ? "warning" : "info",
+			);
 		}
 	};
 
@@ -323,15 +385,15 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			return;
 		}
 
-		const state = settings.network ? "on" : "off";
+		const network = settings.network ? "on" : "off";
 		if (word === "") {
 			ctx.ui.notify(
-				`The network is ${state} for sandboxed commands. /sandbox network ${settings.network ? "off" : "on"} switches it for this session.`,
+				`The network is ${network} for sandboxed commands. /sandbox network ${settings.network ? "off" : "on"} switches it for this session.`,
 				"info",
 			);
 		} else if (word !== "on" && word !== "off") {
-			ctx.ui.notify(`/sandbox network takes on or off, and the network is ${state} now.`, "warning");
-		} else if (word === state) {
+			ctx.ui.notify(`/sandbox network takes on or off, and the network is ${network} now.`, "warning");
+		} else if (word === network) {
 			ctx.ui.notify(`The network is already ${word} for sandboxed commands.`, "info");
 		} else {
 			sessionNetwork = word === "on";
@@ -339,11 +401,14 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			showStatus(ctx);
 			if (sessionNetwork) {
 				ctx.ui.notify(
-					"The network is on for this session. Every sandboxed command can reach it, and nothing asks first. /sandbox network off switches it back, and a restart, /reload, /new, or /resume returns it to what the settings say.",
+					`The network is on for this session. Every sandboxed command can reach it, and nothing asks first. /sandbox network off switches it back, and a restart, /reload, /new, or /resume returns it to what the settings say.${whileOff()}`,
 					"warning",
 				);
 			} else {
-				ctx.ui.notify("The network is off for this session. A command that needs it asks first.", "info");
+				ctx.ui.notify(
+					`The network is off for this session.${on ? " A command that needs it asks first." : whileOff()}`,
+					"info",
+				);
 			}
 		}
 	};
@@ -351,30 +416,32 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	pi.registerCommand("sandbox", {
 		description: "Switch the sandbox for bash commands, or open a path or the network, for this session",
 		getArgumentCompletions: (prefix) => {
-			// A word typed in full is offered no more, or Enter would only accept the offer and a second would send it.
-			const words = COMMAND_WORDS.filter((word) => word.startsWith(prefix) && word !== prefix);
+			// A command typed in full is offered nothing more, or Enter would take an offer where it should send
+			// the command, and `/sandbox network` would become `/sandbox network on`.
+			if (COMMAND_WORDS.includes(prefix)) return null;
+			const words = COMMAND_WORDS.filter((word) => word.startsWith(prefix));
 			return words.length > 0 ? words.map((word) => ({ value: word, label: word.trim() })) : null;
 		},
 		handler: async (args, ctx) => {
-			const [, word = "", rest = ""] = /^(\S*)\s*(.*)$/s.exec(args.trim()) ?? [];
-			const state = on ? "on" : "off";
+			const [, typed = "", rest = ""] = /^(\S*)\s*(.*)$/s.exec(args.trim()) ?? [];
+			const word = typed.toLowerCase();
 			if (word === "") {
-				report(ctx, `The sandbox is ${state}. /sandbox ${on ? "off" : "on"} switches it.${on ? sessionExtras() : ""}`);
+				report(ctx, state(ctx));
 			} else if (word === "write" || word === "read") {
-				openPath(word, rest, ctx);
+				openPath(word, unquoted(rest), ctx);
 			} else if (word === "network") {
-				switchNetwork(rest, ctx);
+				switchNetwork(rest.toLowerCase(), ctx);
 			} else if ((word !== "on" && word !== "off") || rest !== "") {
 				ctx.ui.notify(
-					`/sandbox takes on, off, write <path>, read <path>, or network on|off, and the sandbox is ${state} now.`,
+					`/sandbox takes nothing, on, off, write <path>, read <path>, network, or network on|off, and the sandbox is ${on ? "on" : "off"} now.`,
 					"warning",
 				);
-			} else if (word === state) {
+			} else if (word === (on ? "on" : "off")) {
 				report(ctx, `The sandbox is already ${word}.`);
 			} else {
 				switchTo(word === "on", ctx);
 				pi.appendEntry(SWITCH_ENTRY, { on });
-				if (on) report(ctx, "The sandbox is on.");
+				if (on) report(ctx, `The sandbox is on.${beyondDefaults(ctx)}`);
 				else {
 					ctx.ui.notify(
 						"The sandbox is off. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it back on, and a restart, /reload, /new, or /resume returns it to what the settings say.",
@@ -386,7 +453,32 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	});
 }
 
-const LIST = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
+/** Paths one to a line, since a path can hold a space or a comma itself. */
+function listed(paths: readonly string[]): string {
+	return paths.map((path) => `\n  ${path}`).join("");
+}
+
+/** The path as it was typed, without the pair of quotes people put around one that holds a space. */
+function unquoted(text: string): string {
+	return /^(["'])(.*)\1$/s.exec(text)?.[2] ?? text;
+}
+
+/** The paths of an access as one line, such as `write /a, /b; read /c`. */
+function describePaths(access: Pick<SpecificAccess, "write" | "read">): string {
+	return [
+		...(access.write.length > 0 ? [`write ${access.write.join(", ")}`] : []),
+		...(access.read.length > 0 ? [`read ${access.read.join(", ")}`] : []),
+	].join("; ");
+}
+
+/** Whether the sandbox already gives everything an escalation asks for. */
+function alreadyOpen(access: SpecificAccess, policy: SandboxPolicy): boolean {
+	return (
+		(!access.network || policy.network) &&
+		access.write.every((path) => modeAt(policy.paths, path) === "write") &&
+		access.read.every((path) => modeAt(policy.paths, path) !== "deny")
+	);
+}
 
 function placeOf(ctx: { cwd: string }): { cwd: string; home: string } {
 	return { cwd: ctx.cwd, home: homedir() };

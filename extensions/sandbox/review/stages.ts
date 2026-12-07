@@ -1,4 +1,4 @@
-import { describeAccess } from "../access.ts";
+import { type Access, describeAccess } from "../access.ts";
 import type { ReviewContext, ReviewRequest, Stage, StageOutcome } from "./review.ts";
 import { reviewWithRules } from "./rules.ts";
 import type { StageSettings } from "../settings.ts";
@@ -43,7 +43,7 @@ async function askHuman(prompter: Prompter, request: ReviewRequest, context: Rev
 	const shown = context.slice(0, 5);
 	const hiddenNotes = context.length - shown.length;
 	const question = [
-		`Run this command with ${describeAccess(access)}?`,
+		...asked(access),
 		"",
 		clip(request.command, 10, 600),
 		...(request.escalation === null ? [] : ["", `Reason: ${clip(request.escalation.reason, 3, 300)}`]),
@@ -61,6 +61,20 @@ async function askHuman(prompter: Prompter, request: ReviewRequest, context: Rev
 
 	const note = await prompter.input("Tell the model why (optional)");
 	return { outcome: "deny", reason: note?.trim() || "The user denied the request without a note." };
+}
+
+/** What is asked, on one line, or with each thing on a line of its own when there are several to read through. */
+function asked(access: Access): string[] {
+	const extras =
+		typeof access === "string"
+			? []
+			: [
+					...(access.network ? ["network"] : []),
+					...access.write.map((path) => `write ${path}`),
+					...access.read.map((path) => `read ${path}`),
+				];
+	if (extras.length < 2) return [`Run this command with ${describeAccess(access)}?`];
+	return ["Run this command with the sandbox plus all of this?", ...extras.map((extra) => `  ${extra}`)];
 }
 
 /** Cuts text so the question and the choices stay on screen with it. The whole command is in the tool call itself. */

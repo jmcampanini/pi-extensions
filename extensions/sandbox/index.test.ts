@@ -248,7 +248,7 @@ describe("the sandbox switch", () => {
 
 		expect(test.notified).toEqual([
 			"info: The sandbox is on. /sandbox off switches it.",
-			"warning: /sandbox takes on, off, write <path>, read <path>, or network on|off, and the sandbox is on now.",
+			"warning: /sandbox takes nothing, on, off, write <path>, read <path>, network, or network on|off, and the sandbox is on now.",
 			"info: The sandbox is already on.",
 		]);
 		expect(test.switches).toEqual([]);
@@ -258,10 +258,13 @@ describe("the sandbox switch", () => {
 	it("offers its words while one is being typed, and nothing once it is typed in full", () => {
 		const test = setup({}, {});
 
-		expect(test.completions("")).toEqual(["on", "off", "write ", "read ", "network on", "network off"]);
+		expect(test.completions("")).toEqual(["on", "off", "write ", "read ", "network", "network on", "network off"]);
 		expect(test.completions("of")).toEqual(["off"]);
 		expect(test.completions("off")).toBeUndefined();
+		expect(test.completions("netw")).toEqual(["network", "network on", "network off"]);
+		expect(test.completions("network")).toBeUndefined();
 		expect(test.completions("network ")).toEqual(["network on", "network off"]);
+		expect(test.completions("network on")).toBeUndefined();
 		expect(test.completions("write ")).toBeUndefined();
 		expect(test.completions("maybe")).toBeUndefined();
 	});
@@ -694,15 +697,29 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 	});
 
 	it("shows the user the full path of a relative path the model asked for", async () => {
-		const test = setup({}, { select: "Deny" });
-		mkdirSync(join(test.cwd, "cache"));
+		const test = setup({ sandbox: { paths: { vendor: "read" } } }, { select: "Deny" });
+		mkdirSync(join(test.cwd, "vendor"));
 
 		await expect(
-			test.bash({ command: "echo hi", escalation: { reason: "cache", access: { write: ["cache"] } } }),
+			test.bash({ command: "echo hi", escalation: { reason: "patch", access: { write: ["vendor"] } } }),
 		).rejects.toThrow("Denied by human.");
 		expect(test.asked).toEqual([
-			`Run this command with the sandbox plus write ${test.cwd}/cache?\n\necho hi\n\nReason: cache`,
+			`Run this command with the sandbox plus write ${test.cwd}/vendor?\n\necho hi\n\nReason: patch`,
 		]);
+	});
+
+	it("asks nobody about an escalation for what the sandbox already gives", async () => {
+		const test = setup({ sandbox: { network: true } }, { select: "Deny" });
+		mkdirSync(join(test.cwd, "cache"));
+
+		const result = await test.bash({
+			command: "echo x > cache/file && echo done",
+			escalation: { reason: "cache", access: { network: true, write: ["cache"], read: ["/usr"] } },
+		});
+
+		expect(result).toEqual({ text: "done\n", isError: false });
+		expect(test.asked).toEqual([]);
+		expect(test.decisions[0]).toMatchObject({ decidedBy: "sandbox-by-default", access: "sandbox" });
 	});
 
 	it.runIf(process.platform === "linux")(
@@ -834,17 +851,31 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			const test = setup({}, answers);
 			const escalation = { reason: "needs both", access: { network: true, write: [outside] } };
 
-			const first = await test.bash({ command: `touch ${outside}/first`, escalation });
+			const first = await test.bash({ command: `touch ${outside}/first && echo made`, escalation });
 			const second = await test.bash({ command: `touch ${outside}/second` });
+			const again = await test.bash({
+				command: `touch ${outside}/third`,
+				escalation: { reason: "the same folder", access: { write: [outside] } },
+			});
 			answers.select = "Approve";
 			await test.bash({ command: "true", escalation: { reason: "needs it", access: { network: true } } });
 
-			expect(first.isError).toBe(false);
+			expect(first).toEqual({
+				text: `made\n\nThe user keeps write ${outside} open for the rest of this session, so later commands need no escalation for them.`,
+				isError: false,
+			});
 			expect(second.isError).toBe(false);
 			expect(existsSync(join(outside, "second"))).toBe(true);
+			expect(again.isError).toBe(false);
+			expect(existsSync(join(outside, "third"))).toBe(true);
 			expect(test.asked).toHaveLength(2);
 			expect(test.grants).toEqual([{ write: [outside], read: [] }]);
-			expect(test.decisions.map((decision) => decision.decidedBy)).toEqual(["human", "sandbox-by-default", "human"]);
+			expect(test.decisions.map((decision) => decision.decidedBy)).toEqual([
+				"human",
+				"sandbox-by-default",
+				"sandbox-by-default",
+				"human",
+			]);
 		});
 
 		it("keeps nothing when the user approves once", async () => {
@@ -867,9 +898,12 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			const test = setup({}, {});
 			test.start();
 
+			mkdirSync(join(outside, "with space"));
+
 			await test.command(`write ${outside}`);
 			const result = await test.bash({ command: `touch ${outside}/file` });
-			await test.command(`write ${outside}`);
+			await test.command(`WRITE ${outside}`);
+			await test.command(`read "${outside}/with space"`);
 			await test.command("");
 
 			expect(result.isError).toBe(false);
@@ -879,7 +913,60 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(test.notified).toEqual([
 				`info: Sandboxed commands can write ${outside} for the rest of this session.`,
 				`info: Sandboxed commands can already write ${outside}.`,
-				`info: The sandbox is on. /sandbox off switches it. This session can also write ${outside}.`,
+				`info: Sandboxed commands can already read ${outside}/with space.`,
+				`info: The sandbox is on. /sandbox off switches it.\nThis session can also write:\n  ${outside}`,
+			]);
+		});
+
+		it("warns when the path opened for writing takes in the home folder", async () => {
+			const fakeHome = outsideFolder();
+			process.env.HOME = fakeHome;
+			const test = setup({}, {});
+			test.start();
+
+			await test.command("write ~");
+
+			expect(test.notified).toEqual([
+				`warning: Sandboxed commands can write ${fakeHome} for the rest of this session. That takes in your home folder, with the files that run when a shell starts.`,
+			]);
+		});
+
+		it("says what comes back with the sandbox while it is off, and again when it is switched on", async () => {
+			const outside = outsideFolder();
+			const test = setup({}, {});
+			test.start();
+			await test.command("network on");
+			await test.command(`write ${outside}`);
+			await test.command("off");
+			test.notified.length = 0;
+
+			await test.command("network off");
+			await test.command("network on");
+			await test.command("");
+			await test.command("on");
+
+			const held = ` The network is on for this session.\nThis session can also write:\n  ${outside}`;
+			expect(test.notified).toEqual([
+				"info: The network is off for this session. The sandbox is off now, so this counts once it is on again.",
+				"warning: The network is on for this session. Every sandboxed command can reach it, and nothing asks first. /sandbox network off switches it back, and a restart, /reload, /new, or /resume returns it to what the settings say. The sandbox is off now, so this counts once it is on again.",
+				`info: The sandbox is off. /sandbox on switches it. It comes back with what this session added.${held}`,
+				`info: The sandbox is on.${held}`,
+			]);
+			expect(test.statuses.at(-1)).toBe("sandbox network on");
+		});
+
+		it("shows a network the settings switch on, in the footer and in the state, and names paths entries that do not exist", async () => {
+			const test = setup({ sandbox: { network: true, paths: { shraed: "write" } } }, {});
+
+			test.start();
+			await test.command("");
+
+			expect(test.statuses).toEqual(["sandbox network on"]);
+			expect(test.notified).toEqual([
+				`info: These sandbox.paths entries name a path that does not exist, so check their spelling:\n  shraed${
+					process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
+				}`,
+				"info: The sandbox is on. /sandbox off switches it. The network is on, as the settings say.",
 			]);
 		});
 

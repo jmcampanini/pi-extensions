@@ -102,6 +102,7 @@ To change an entry that a default or another file set, name the same path with a
 - A path may start with `~`, and a relative path is resolved against the working directory.
 - A path must not lead through a link that sits in or below a folder you own or can write, because a command could point that link somewhere else and the entry's access would follow. Such an entry is a wrong setting, so write the path without the link. A link in a system folder, such as `/tmp` on macOS, is fine.
 - One path spelled two ways with different values, such as `~/.npm` and `/home/me/.npm`, is a wrong setting.
+- An entry for a path that does not exist is not a wrong setting. Pi names such entries when a session starts, so a misspelled path shows up there.
 - The entry for `auth.json` follows Pi's agent directory when `PI_CODING_AGENT_DIR` moves it.
 
 No cache is writable by default. These are common entries to add for the tools a project uses.
@@ -126,7 +127,7 @@ The settings say what every session starts with. The `/sandbox` command and one 
 
 | Command | What it does |
 |---|---|
-| `/sandbox` | Says whether the sandbox is on, and what this session holds on top of the settings. |
+| `/sandbox` | Says whether the sandbox is on, whether the settings switch the network on, and what this session added. |
 | `/sandbox off`, `/sandbox on` | Switches the whole sandbox. See [Switching it off](#switching-it-off). |
 | `/sandbox write <path>` | Lets sandboxed commands write to the path for the rest of the session. |
 | `/sandbox read <path>` | Lets sandboxed commands read a hidden path for the rest of the session. |
@@ -134,9 +135,11 @@ The settings say what every session starts with. The `/sandbox` command and one 
 | `/sandbox network` | Says whether sandboxed commands reach the network. |
 
 - A path opened for the session behaves like an entry in `paths`. It opens the path that was named and nothing above it.
-- `/sandbox write` cannot open a path the sandbox keeps read-only, such as `.pi`. On Linux the path must already exist.
-- With the network on, every later command reaches it and nothing asks first. A sandboxed command can read most of the machine, so the hidden paths are then all that keeps a file from being sent somewhere. Only you can switch it, and the approval prompt never offers it. The footer shows `sandbox network on` once the command has switched it on.
+- The rest of the line is the path, so a path with spaces needs no quotes. One pair of quotes around it is taken off.
+- `/sandbox write` cannot open a path the sandbox keeps read-only, such as `.pi`. On Linux the path must already exist. It warns when the path takes in your home folder.
+- With the network on, every later command reaches it and nothing asks first. A sandboxed command can read most of the machine, so the hidden paths are then all that keeps a file from being sent somewhere. Only you can switch it, and the approval prompt never offers it. The footer shows `sandbox network on` whenever sandboxed commands reach the network, whether the command or the settings switched it on.
 - When the model asks for paths with an escalation, the prompt offers to keep them. See [Stages](#stages).
+- A path opened here cannot be closed again on its own. `/reload` returns the session to what the settings say.
 
 None of this changes a settings file. Everything here returns to what the settings say when Pi loads its extensions again, which a restart, `/reload`, `/new`, and `/resume` all do. To keep a path for good, add it to `paths`. Each opened path is saved in the session file as a `sandbox-grant` entry, and each network switch as a `sandbox-network` entry.
 
@@ -159,9 +162,9 @@ A wrong setting elsewhere in the section only raises a warning while the sandbox
 |---|---|
 | `rules` | Decides from the command's words, using the rules you write. |
 | `sandbox-by-default` | Approves a command that carries no escalation, to run in the default sandbox. Passes an escalation on. |
-| `human` | Asks you to approve or deny, showing the access asked, the command, the model's reason, and what up to five earlier stages left as context. Paths are shown in full, and a long command or reason is cut so the question stays on screen, with a line that says how much was left out. Passes when Pi has no screen to ask on, as in print and JSON modes. |
+| `human` | Asks you to approve or deny, showing the access asked, with each path on its own line when there are several, the command, the model's reason, and what up to five earlier stages left as context. Paths are shown in full, and a long command or reason is cut so the question stays on screen, with a line that says how much was left out. Passes when Pi has no screen to ask on, as in print and JSON modes. |
 
-When you approve, the command runs with exactly the access that was asked. When the request names paths, a third choice, "Approve, and keep the paths for this session", also opens those paths for every later command in the session. It keeps the paths that were asked and never the network. When you deny, a second prompt takes an optional note, and the note becomes the reason the model receives. Dismissing the question denies without a note.
+When you approve, the command runs with exactly the access that was asked. When the request names paths, a third choice, "Approve, and keep the paths for this session", also opens those paths for every later command in the session. It keeps the paths that were asked and never the network. The model is told which paths stay open, and a later escalation that asks only for what the sandbox already gives runs without a question. When you deny, a second prompt takes an optional note, and the note becomes the reason the model receives. Dismissing the question denies without a note.
 
 
 ### Rules
@@ -218,6 +221,7 @@ Access granted by an approval adds to this for one command and takes nothing awa
 
 - A denial reads `Denied by <stage id>. <reason>`. When no stage decided, the stage id is `pipeline`.
 - When a sandboxed command fails and its output looks like a block, one line is appended, such as `This looks like a sandbox block on /home/me/.npm/_cacache. Re-send with an escalation if the command needs more access.`
+- When you keep an escalation's paths for the session, one line after the command's output names them and says later commands need no escalation for them.
 - Context stays between the stages. The model never sees it.
 
 Each decision is also saved in the session file as a `sandbox-decision` entry, with the stage that decided, its reason, the access granted, and the context.
@@ -228,7 +232,7 @@ Each decision is also saved in the session file as a `sandbox-decision` entry, w
 - Deny rules are best effort. A command hidden behind `bash -c`, `env`, `xargs`, or a script file is not matched. The sandbox is what holds then.
 - The block hint is a guess from the program's own error text. Neither sandbox reports a denial to the extension, so the hint can miss a block and can blame the sandbox for an ordinary permission error. It is added only when the command exits with an error, so a blocked command whose output is piped into `head` or `tail` gets none.
 - When the sandbox cannot start, every `bash` call fails with the cause. Bubblewrap needs unprivileged user namespaces, which some distributions turn off. `/sandbox off` or `"enabled": false` lets commands run without it.
-- On Linux a hidden folder appears as an empty folder that cannot be listed, and a hidden file reads as empty. An entry for a path that does not exist is skipped, so inside a writable folder a command can still create that path.
+- On Linux a hidden folder appears as an empty folder that cannot be listed, and a hidden file cannot be opened. An entry for a path that does not exist is skipped, so inside a writable folder a command can still create that path.
 - The place each path in the settings leads to is worked out once, when Pi loads the extension, and a path opened for the session keeps the place it had then. When a link at such a path or above it is new or points elsewhere, every sandboxed command is refused until you undo the change or name the new place in the settings.
 - A built-in entry is held to the same rule about links. When your `~/.ssh` is a link to another folder, `bash` stops with a message that names that folder, until you add an entry for it to `paths`. That entry is what keeps the folder hidden if the link is ever pointed elsewhere.
 - On Linux a `"read"` or `"write"` entry for `/dev` or `/proc`, or for a folder above them, leaves the sandbox its own `/dev` and `/proc`. A `"deny"` entry hides them.
