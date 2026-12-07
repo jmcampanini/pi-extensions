@@ -35,7 +35,7 @@ const SANDBOX_DESCRIPTION = [
 		? [
 				'`open`, `pbcopy`, `pbpaste`, and an `osascript` script that controls another app fail in the sandbox and need "full" too. Such a script may fail as a syntax error.',
 				'The keychain is closed in the sandbox, so a tool that keeps its login there, such as `gh` or git\'s `osxkeychain` credential helper, is signed out and may call its token invalid or ask for a username: what it can do signed out needs only `network`, and what needs the login needs "full".',
-				"Other system services are closed too, and a program that needs one fails in its own words with no sandbox hint. Two of those failures go away with `network`: an `osascript` scripting addition such as `do shell script` fails as a syntax error, and `codesign -v` or `security verify-cert` can fail as untrusted, as a modified signature, or as `No error.` with a failing exit code.",
+				'Other system services are closed too, and a program that needs one fails in its own words with no sandbox hint. Two of those failures go away with `network`: an `osascript` scripting addition such as `do shell script` fails as a syntax error, and `codesign -v` or `security verify-cert` can fail as untrusted, as a modified signature, or as `No error.` with a failing exit code. A scripting addition that shows something on screen, such as `display notification`, is not among them: with `network` it exits 0 and shows nothing, and it needs "full".',
 			]
 		: []),
 	"A process a sandboxed command leaves running in the background may be stopped when the command returns, so keep work that must finish in the foreground.",
