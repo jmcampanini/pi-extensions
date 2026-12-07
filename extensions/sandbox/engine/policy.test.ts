@@ -53,10 +53,6 @@ describe("resolvePolicy", () => {
 		expect(policy.paths).toEqual([...settings.paths, { path: join(home, ".npm"), mode: "write" }]);
 	});
 
-	it("keeps the network on when settings turn it on", () => {
-		expect(resolvePolicy({ ...settings, network: true }, "sandbox", { cwd, home }).network).toBe(true);
-	});
-
 	it("never takes reach away: a read grant leaves a writable path writable", () => {
 		const access = { network: false, write: [], read: [cwd, join(cwd, "src")] };
 

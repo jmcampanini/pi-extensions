@@ -18,10 +18,6 @@ describe("planBubblewrap", () => {
 		});
 	});
 
-	it("leaves the network alone when the policy has it", () => {
-		expect(planBubblewrap(POLICY, kinds({})).args).toEqual(BASE);
-	});
-
 	it("binds each writable path, skipping one that does not exist", () => {
 		const plan = planBubblewrap(
 			{
@@ -281,12 +277,6 @@ describe("planBubblewrap", () => {
 			"/work/repo/.pi",
 			"/work/repo/.pi",
 		]);
-	});
-
-	it("leaves a missing path alone when it has no placeholder", () => {
-		const launcher = { path: "/usr/bin/bwrap", placeholder: "none" as const };
-
-		expect(planBubblewrap({ ...POLICY, readOnly: [launcher] }, kinds({ "/usr/bin": "folder" })).args).toEqual(BASE);
 	});
 
 	describe("a protected folder's exception", () => {

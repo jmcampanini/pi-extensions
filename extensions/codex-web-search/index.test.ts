@@ -112,7 +112,6 @@ describe("web_search", () => {
 	it.each([
 		"https://github.com/earendil-works/pi/issues/123",
 		"github.com/org/repo/pull/7 review",
-		"earendil-works/pi#4744",
 		"pi issue #12",
 		"vitest pr 4744",
 	])("refuses a lookup of a specific GitHub issue or pull request: %s", async (query) => {

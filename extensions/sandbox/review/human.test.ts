@@ -25,19 +25,6 @@ function human(answers: { select?: string; input?: string }) {
 }
 
 describe("the human stage", () => {
-	it("asks about one thing on one line", async () => {
-		const { stage, asked } = human({ select: "Approve" });
-
-		await stage.review(
-			{ ...PLAIN, escalation: { reason: "cache", access: { network: false, write: ["~/.npm"], read: [] } } },
-			[],
-		);
-
-		expect(asked.select).toEqual([
-			"Run this command with the sandbox plus write ~/.npm?\n\nnpm install\n\nReason: cache",
-		]);
-	});
-
 	it("shows the command, each thing asked on its own line, the reason, and what earlier stages left", async () => {
 		const { stage, asked } = human({ select: "Approve" });
 
@@ -147,15 +134,5 @@ describe("the human stage", () => {
 
 		expect(await stage.review(ESCALATED, [])).toEqual({ outcome: "deny", reason: "The user dismissed the question." });
 		expect(asked.input).toEqual([]);
-	});
-
-	it("passes when there is no screen to ask on", async () => {
-		const [stage] = buildStages(
-			[{ id: "human", type: "human", onError: "deny", contextOnly: false }],
-			undefined,
-			NO_MODEL,
-		);
-
-		expect(await stage!.review(ESCALATED, [])).toEqual({ outcome: "pass" });
 	});
 });

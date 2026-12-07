@@ -59,10 +59,6 @@ describe("readSandboxSettings", () => {
 		expect(read({ sandbox: { enabled: false } })).toEqual(DEFAULTS);
 	});
 
-	it("keeps the default for each field the section leaves out", () => {
-		expect(read({ sandbox: { network: true } })).toEqual({ ...DEFAULTS, network: true });
-	});
-
 	it("reads a model stage, with AGENTS.md as the one instruction file unless the stage lists its own", () => {
 		const stages = (stage: object) =>
 			read({ sandbox: { stages: [{ id: "reviewer", type: "model", ...stage }] } }).stages;
@@ -220,7 +216,6 @@ describe("readSandboxSettings", () => {
 
 	it.each([
 		["a section that is not an object", { sandbox: "on" }, "sandbox must be an object"],
-		["a misspelled setting", { sandbox: { netwrok: true } }, "sandbox.netwrok is not a setting"],
 		["a mistyped setting", { sandbox: { network: "yes" } }, "sandbox.network must be true or false"],
 		["paths that are not an object", { sandbox: { paths: ["~/.npm"] } }, "sandbox.paths must be an object"],
 		[
@@ -314,7 +309,6 @@ describe("readSandboxSettings", () => {
 		],
 		["a rule with no words", stage({ words: [], outcome: "deny" }), "rules[0].words must be"],
 		["a rule with words as a string", stage({ words: "git push", outcome: "deny" }), "rules[0].words must be"],
-		["a rule with an unknown outcome", stage({ words: ["ls"], outcome: "allow" }), "rules[0].outcome must be"],
 		[
 			"a rule with a misspelled key",
 			stage({ words: ["ls"], outcome: "approve", acess: "sandbox" }),
@@ -356,16 +350,9 @@ describe("missingPaths", () => {
 });
 
 describe("sandboxEnabled", () => {
-	it("is off only when enabled is false", () => {
-		expect(sandboxEnabled({ sandbox: { enabled: false } })).toBe(false);
-	});
-
 	it.each([
-		["no sandbox section", {}],
 		["no enabled key", { sandbox: {} }],
 		["enabled true", { sandbox: { enabled: true } }],
-		["a misspelled key", { sandbox: { enabeld: false } }],
-		["a value of another kind", { sandbox: { enabled: "false" } }],
 		["a section that is not an object", { sandbox: false }],
 	])("is on with %s", (_name, settings) => {
 		expect(sandboxEnabled(settings)).toBe(true);

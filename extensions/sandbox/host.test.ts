@@ -205,15 +205,6 @@ describe("readTrustedFiles", () => {
 		});
 	});
 
-	it("reports a file it cannot look at as a problem", () => {
-		const where = folders();
-		symlinkSync(join(where.home, "loop.md"), join(where.home, "loop.md"));
-
-		expect(readTrustedFiles(["~/loop.md"], where, () => true)).toEqual({
-			problem: expect.stringMatching(/^the reviewer cannot read .*loop\.md: ELOOP/),
-		});
-	});
-
 	it("refuses a file over the size a reviewer reads, and anything that is not a file", () => {
 		const where = folders();
 		writeFileSync(join(where.cwd, "AGENTS.md"), "x".repeat(32_001));

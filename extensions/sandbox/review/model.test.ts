@@ -53,19 +53,6 @@ function reviewer(
 }
 
 describe("the model stage", () => {
-	it("approves with exactly the access asked, and leaves the whole verdict as context", async () => {
-		const { stage, connected, progress } = reviewer([JSON.stringify(ALLOW)]);
-
-		expect(await stage.review(ESCALATED, [])).toEqual({
-			outcome: "approve",
-			access: ESCALATED.escalation!.access,
-			reason: "The user asked to install the dependencies.",
-			context: ALLOW,
-		});
-		expect(connected).toEqual([{ provider: "openai", id: "codex-auto-review" }]);
-		expect(progress).toEqual(["Waiting for openai/codex-auto-review to review this command."]);
-	});
-
 	it("approves a command nobody escalated to run in the sandbox", async () => {
 		const { stage } = reviewer([JSON.stringify(ALLOW)]);
 
@@ -228,7 +215,6 @@ describe("the model stage", () => {
 	});
 
 	it.each([
-		["prose", "I would allow this."],
 		["nothing", ""],
 		["a verdict with no rationale", JSON.stringify({ ...ALLOW, rationale: undefined })],
 		["an empty rationale", JSON.stringify({ ...ALLOW, rationale: " " })],

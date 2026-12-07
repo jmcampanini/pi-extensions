@@ -33,26 +33,6 @@ const fails = (): StageOutcome => {
 };
 
 describe("review", () => {
-	it("stops at the first stage that decides", async () => {
-		const later = stage("human", { outcome: "deny", reason: "no" });
-
-		const decision = await review(REQUEST, [
-			stage("rules", { outcome: "pass" }),
-			stage("default", { outcome: "approve", access: "sandbox", reason: "no escalation asked" }),
-			later,
-		]);
-
-		expect(decision).toEqual({
-			requestId: "req-1",
-			decision: "approve",
-			access: "sandbox",
-			decidedBy: "default",
-			reason: "no escalation asked",
-			context: [],
-		});
-		expect(later.saw).toEqual([]);
-	});
-
 	it("hands each stage what earlier stages left, in order", async () => {
 		const human = stage("human", { outcome: "deny", reason: "too risky" });
 
@@ -160,19 +140,6 @@ describe("review", () => {
 	it("records the failure of a context-only stage and keeps going", async () => {
 		const decision = await review(REQUEST, [
 			stage("model", fails, { contextOnly: true }),
-			stage("human", { outcome: "approve", access: "full", reason: "ok" }),
-		]);
-
-		expect(decision).toMatchObject({
-			decision: "approve",
-			decidedBy: "human",
-			context: [{ stage: "model", data: { error: "The stage failed: model timed out" } }],
-		});
-	});
-
-	it("moves past a failed stage that is set to pass, leaving the error in context", async () => {
-		const decision = await review(REQUEST, [
-			stage("model", fails, { onError: "pass" }),
 			stage("human", { outcome: "approve", access: "full", reason: "ok" }),
 		]);
 

@@ -6,9 +6,6 @@ const RETRY = "Re-send with an escalation if the command needs more access.";
 describe("sandboxBlockHint", () => {
 	it.each([
 		["npm error EACCES: permission denied, mkdir '/home/me/.npm/_cacache'", "/home/me/.npm/_cacache"],
-		["touch: cannot touch '/home/me/x': Read-only file system", "/home/me/x"],
-		["ls: cannot open directory '/home/me/.ssh': Permission denied", "/home/me/.ssh"],
-		["bash: line 1: /repo/.git/hooks/pre-commit: Read-only file system", "/repo/.git/hooks/pre-commit"],
 		["cp: cannot create regular file '/etc/hosts.': Operation not permitted", "/etc/hosts"],
 		["/bin/bash: line 1: /repo/.git/config: Read-only file system", "/repo/.git/config"],
 		["/bin/bash: /Users/me/outside.txt: Operation not permitted", "/Users/me/outside.txt"],

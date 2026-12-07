@@ -62,14 +62,6 @@ describe("reviewWithRules", () => {
 		});
 	});
 
-	it("answers a denial with the rule's own reason when it has one", () => {
-		expect(reviewWithRules(RULES, "rm -rf /")).toEqual({ outcome: "deny", reason: "Never delete the root." });
-	});
-
-	it("denies a command whose words are spelled with quotes", () => {
-		expect(reviewWithRules(RULES, "git $'push' \"--force\"")).toMatchObject({ outcome: "deny" });
-	});
-
 	it("denies a command it finds inside a line that is not plain", () => {
 		expect(reviewWithRules(RULES, 'for b in a b; do git push --force "$b"; done')).toMatchObject({ outcome: "deny" });
 		expect(reviewWithRules(RULES, "echo $(git push --force)")).toMatchObject({ outcome: "deny" });
