@@ -342,12 +342,14 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		instructionFiles.clear();
 		for (const stage of "problem" in settings ? [] : modelStages(settings)) {
 			const read = instructionFilesOf(stage, ctx);
-			for (const problem of [modelProblem(ctx, stage.model), "problem" in read ? read.problem : undefined]) {
-				if (problem !== undefined) {
-					tell(ctx, `The ${stage.id} stage will fail every review, because ${problem}.`, "warning");
-				}
+			const failsBecause = (problem: string): void =>
+				tell(ctx, `The ${stage.id} stage will fail every review, because ${problem}.`, "warning");
+			const unusableModel = modelProblem(ctx, stage.model);
+			if (unusableModel !== undefined) failsBecause(unusableModel);
+			if ("problem" in read) {
+				failsBecause(read.problem);
+				continue;
 			}
-			if ("problem" in read) continue;
 			if (read.untrusted.length > 0) {
 				tell(
 					ctx,
