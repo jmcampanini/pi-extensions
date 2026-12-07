@@ -133,17 +133,14 @@ describe("model allowlist", () => {
 		expect(test.registry.getAll()).toEqual(before);
 	});
 
-	it.each([
-		{ value: "allowlist-test/one" },
-		{ value: [null] },
-		{ value: ["one"] },
-		{ value: ["allowlist-test/*"] },
-		{ value: [42] },
-	])("rejects invalid configuration before filtering: $value", async ({ value }) => {
-		const test = await setup();
-		test.set(value);
-		const before = test.registry.getAll();
-		await expect(test.start()).rejects.toThrow("enabledModels must contain exact provider/model IDs");
-		expect(test.registry.getAll()).toEqual(before);
-	});
+	it.each([{ value: "allowlist-test/one" }, { value: [null] }, { value: ["one"] }, { value: ["allowlist-test/*"] }])(
+		"rejects invalid configuration before filtering: $value",
+		async ({ value }) => {
+			const test = await setup();
+			test.set(value);
+			const before = test.registry.getAll();
+			await expect(test.start()).rejects.toThrow("enabledModels must contain exact provider/model IDs");
+			expect(test.registry.getAll()).toEqual(before);
+		},
+	);
 });

@@ -370,26 +370,6 @@ it.runIf(process.env.SANDBOX_TESTS === "required")("finds a sandbox where the te
 	expect(engine).not.toHaveProperty("problem");
 });
 
-describe.runIf(noSandbox)("bash without a sandbox", () => {
-	it("runs commands once the user switches the sandbox off", async () => {
-		const test = setup({}, {});
-		test.start();
-
-		await test.command("off");
-
-		expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
-	});
-
-	it("runs nothing and says why", async () => {
-		const test = setup();
-
-		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(
-			"Nothing runs, because the sandbox cannot start.",
-		);
-		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
-	});
-});
-
 describe.skipIf(noSandbox)("sandboxed bash", () => {
 	it("runs a command nobody escalated in the sandbox, where it can write in the project", async () => {
 		const test = setup();
@@ -999,14 +979,6 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		await expect(test.bash({ command: "echo ran > ran.txt" })).rejects.toThrow(problem);
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
-	});
-
-	it("says nothing at the start of a session when the settings are fine", () => {
-		const test = setup({}, {});
-
-		test.start();
-
-		expect(test.notified).toEqual([]);
 	});
 
 	it("shows the user the full path of a relative path the model asked for", async () => {

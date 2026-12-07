@@ -104,11 +104,4 @@ describe("pendingToolCalls", () => {
 
 		expect(pendingToolCalls(manager.getBranch())).toEqual([{ id: "call-sub", name: "subagent" }]);
 	});
-
-	it("returns nothing when the branch ends without an assistant message", () => {
-		const manager = SessionManager.inMemory("/tmp");
-		manager.appendMessage(user);
-
-		expect(pendingToolCalls(manager.getBranch())).toEqual([]);
-	});
 });

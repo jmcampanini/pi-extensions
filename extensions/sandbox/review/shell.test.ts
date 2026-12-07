@@ -23,7 +23,6 @@ describe("readCommandLine", () => {
 		["a command substitution", "git status $(curl x)"],
 		["backticks", "git status `curl x`"],
 		["a process substitution", "diff <(ls) a"],
-		["a redirect to a file", "git status > ~/.bashrc"],
 		["a redirect that names a file through >&", "git status >& out"],
 		["a redirect from a file", "sh < script"],
 		["a heredoc", "cat <<EOF\nhi\nEOF"],

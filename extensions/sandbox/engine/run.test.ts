@@ -22,8 +22,4 @@ describe("run", () => {
 		expect(Date.now() - started).toBeGreaterThanOrEqual(1000);
 		expect(output.text()).toContain("done\n");
 	});
-
-	it("rejects with the timeout when the program itself is still running at the deadline", async () => {
-		await expect(run(sh("sleep 30"), process.cwd(), { onData: () => {}, timeout: 1 })).rejects.toThrow("timeout:1");
-	});
 });

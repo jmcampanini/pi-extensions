@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { childToolNames, launchedByT3Code, parentFlags, resolveChildTrust } from "./environment.ts";
+import { launchedByT3Code, parentFlags, resolveChildTrust } from "./environment.ts";
 
 describe("parentFlags", () => {
 	it("collects the parent's -e entries and --no-extensions, ignoring its other flags", () => {
@@ -54,12 +54,6 @@ describe("launchedByT3Code", () => {
 
 		expect(launchedByT3Code({ T3_MCP_URL: "http://127.0.0.1:3773/mcp" }, flags)).toBe(false);
 		expect(launchedByT3Code({ T3_PI_MCP_EXTENSION_PATH: "" }, flags)).toBe(false);
-	});
-});
-
-describe("childToolNames", () => {
-	it("keeps the parent's active tools except subagent", () => {
-		expect(childToolNames(["read", "subagent", "bash", "codemode"])).toEqual(["read", "bash", "codemode"]);
 	});
 });
 

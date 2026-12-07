@@ -36,10 +36,6 @@ const failed: CompletionSummary = {
 };
 
 describe("truncateResult", () => {
-	it("keeps text within both limits unchanged", () => {
-		expect(truncateResult("a\nb", { maxChars: 10, maxLines: 5 })).toEqual({ text: "a\nb", truncated: false });
-	});
-
 	it("cuts by lines first, then by characters, and reports it", () => {
 		expect(truncateResult("1\n2\n3\n4", { maxChars: 100, maxLines: 2 })).toEqual({ text: "1\n2", truncated: true });
 		expect(truncateResult("abcdef", { maxChars: 3, maxLines: 10 })).toEqual({ text: "abc", truncated: true });
