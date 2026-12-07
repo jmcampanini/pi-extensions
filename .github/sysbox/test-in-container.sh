@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the sandbox tests as uid 1000 inside a Sysbox 0.6 system container, where the kernel refuses a fresh /proc.
-# /src is the checkout, /opt/node a Node install, and /out collects the job summary.
+# /src is the checkout, /opt/mise the data folder of the mise at /usr/local/bin, and /out collects the job summary.
 set -euo pipefail
 
 summary=/out/summary.md
@@ -10,7 +10,7 @@ apt-get update -qq
 apt-get install -y -qq --no-install-recommends bubblewrap ca-certificates git libatomic1 python3 >/dev/null
 
 useradd -m -u 1000 tester
-as_tester() { runuser -u tester -- env HOME=/home/tester PATH=/opt/node/bin:/usr/bin:/bin "$@"; }
+as_tester() { runuser -u tester -- env HOME=/home/tester PATH=/usr/local/bin:/usr/bin:/bin MISE_DATA_DIR=/opt/mise "$@"; }
 probe() {
   local out
   if out=$(as_tester bwrap "$@" true 2>&1); then echo ok; else echo "$out"; fi
@@ -31,4 +31,4 @@ fi
 cp -a /src /home/tester/repo
 chown -R tester: /home/tester/repo
 cd /home/tester/repo
-as_tester SANDBOX_TESTS=required SANDBOX_PROC=inherited node_modules/.bin/vitest run extensions/sandbox
+as_tester MISE_TRUSTED_CONFIG_PATHS="$PWD" SANDBOX_TESTS=required SANDBOX_PROC=inherited mise run test -- extensions/sandbox

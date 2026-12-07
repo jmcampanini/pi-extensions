@@ -98,7 +98,8 @@ jobs:
           docker run --rm --runtime=sysbox-runc \
             -e RUNTIME_VERSION="$SYSBOX_VERSION" \
             -v "$GITHUB_WORKSPACE:/src:ro" \
-            -v "$(mise where node):/opt/node:ro" \
+            -v "$(type -P mise):/usr/local/bin/mise:ro" \
+            -v "$(dirname "$(dirname "$(dirname "$(mise where node)")")"):/opt/mise:ro" \
             -v "$RUNNER_TEMP/out:/out" \
             ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb \
             bash /src/.github/sysbox/test-in-container.sh
