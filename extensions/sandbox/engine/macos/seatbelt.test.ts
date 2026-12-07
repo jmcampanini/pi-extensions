@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { seatbeltProfile } from "./seatbelt.ts";
 
 describe("seatbeltProfile", () => {
-	it("denies the network and every write except the write paths", () => {
+	it("denies the network, every write except the write paths, and every Mach service except a few", () => {
 		const profile = seatbeltProfile({
 			network: false,
 			write: ["/repo", "/private/tmp"],
@@ -15,7 +15,8 @@ describe("seatbeltProfile", () => {
 			[
 				"(version 1)",
 				"(allow default)",
-				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.pasteboard.1"))',
+				"(deny mach-lookup)",
+				'(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.FSEvents") (global-name "com.apple.sysmond"))',
 				"(deny appleevent-send)",
 				"(deny network*)",
 				"(deny file-write*)",
@@ -24,7 +25,7 @@ describe("seatbeltProfile", () => {
 		);
 	});
 
-	it("puts each exception after the rule it overrides, and the protected paths last", () => {
+	it("allows more Mach services with network access, and puts each exception after the rule it overrides", () => {
 		const profile = seatbeltProfile({
 			network: true,
 			write: ["/repo", "/Users/me/.ssh/known_hosts"],
@@ -43,7 +44,8 @@ describe("seatbeltProfile", () => {
 			[
 				"(version 1)",
 				"(allow default)",
-				'(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.coreservices.appleevents") (global-name "com.apple.pasteboard.1"))',
+				"(deny mach-lookup)",
+				'(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo") (global-name "com.apple.system.opendirectoryd.membership") (global-name "com.apple.FSEvents") (global-name "com.apple.sysmond") (global-name "com.apple.trustd.agent") (global-name "com.apple.SystemConfiguration.DNSConfiguration") (global-name "com.apple.SystemConfiguration.configd"))',
 				"(deny appleevent-send)",
 				"(deny file-write*)",
 				'(allow file-write* (subpath "/dev") (subpath "/repo") (subpath "/Users/me/.ssh/known_hosts"))',
