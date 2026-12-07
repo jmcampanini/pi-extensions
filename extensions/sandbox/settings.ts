@@ -105,7 +105,9 @@ export function readSandboxSettings(
 
 /**
  * The default rules with the user's on top. Pi has already merged the project's `paths` into the global ones key
- * by key, so one path spelled two ways with different access can only be reported, never ordered.
+ * by key, so one path spelled two ways with different access can only be reported, never ordered. Nobody can
+ * respell a default, so a default that leads through a replaceable link holds only once the user names the place
+ * it leads to.
  */
 function readPaths(raw: unknown, pin: (path: string) => PinnedPath, written: Written): PathRule[] {
 	if (raw !== undefined && !isRecord(raw)) throw new Error("sandbox.paths must be an object");
@@ -133,7 +135,6 @@ function readPaths(raw: unknown, pin: (path: string) => PinnedPath, written: Wri
 		modes.set(path, mode);
 	}
 
-	// Nobody can respell a default, so the user vouches for where it leads by naming that place in an entry.
 	for (const { spelling, pinned } of defaults) {
 		const link = replaceableLink(pinned.spelled);
 		if (link === undefined || spelled.has(pinned.path)) continue;

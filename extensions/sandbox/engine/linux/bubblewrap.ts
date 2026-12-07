@@ -9,6 +9,7 @@ export interface BubblewrapPlan {
 	leftovers: { path: string; kind: "file" | "folder" }[];
 }
 
+/** The sandbox's own /dev and /proc, which the host's must never take the place of. */
 const OWN_MOUNTS = [
 	{ flag: "--dev", path: "/dev" },
 	{ flag: "--proc", path: "/proc" },
@@ -36,13 +37,13 @@ export function planBubblewrap(policy: SandboxPolicy, kindOf: (path: string) => 
 
 	const mount = ({ path, mode }: PathRule): void => {
 		if (mode === "deny") return hide(path);
-		// The sandbox has its own /dev and /proc, and the host's must never take their place.
 		if (OWN_MOUNTS.some((own) => own.path === path)) return;
 
 		args.push(mode === "write" ? "--bind-try" : "--ro-bind-try", path, path);
 		for (const own of OWN_MOUNTS) if (isInside(own.path, path)) args.push(own.flag, own.path);
 	};
 
+	/** Keeps a protected path read-only. A hidden one is left hidden, since binding it would bring its contents back. */
 	const protect = ({ path, placeholder, except }: ProtectedPath): void => {
 		if (kindOf(path) === "missing") {
 			const creatable = kindOf(dirname(path)) === "folder" && modeAt(policy.paths, dirname(path)) === "write";
@@ -55,7 +56,6 @@ export function planBubblewrap(policy: SandboxPolicy, kindOf: (path: string) => 
 			}
 			return;
 		}
-		// A hidden path has nothing left to protect, and binding it would bring its contents back.
 		if (modeAt(policy.paths, path) === "deny") return;
 
 		args.push("--ro-bind", path, path);

@@ -128,9 +128,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	// still be holding the tool it was given before a switch.
 	let on = true;
 
-	// What the user changed for this session on top of the settings: the network, once /sandbox network switched
-	// it, and the paths opened with /sandbox write, /sandbox read, or an approval kept for the session.
+	/** The network as /sandbox network switched it for this session, or undefined while the settings decide. */
 	let sessionNetwork: boolean | undefined;
+	/** The paths opened for the session with /sandbox write, /sandbox read, or an approval kept for the session. */
 	let kept: SpecificAccess = { network: false, write: [], read: [] };
 	const keep = (opened: Pick<SpecificAccess, "write" | "read">): void => {
 		kept = {
@@ -181,8 +181,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				}
 			}
 
-			// An escalation for what the sandbox already gives has nothing in it to review.
-			const adds = asked !== null && !(asked.access !== "full" && alreadyOpen(asked.access, byDefault));
+			const asksForMore = asked !== null && (asked.access === "full" || !alreadyOpen(asked.access, byDefault));
 
 			const dismissedBy = signal === undefined ? {} : { signal };
 			const prompter: Prompter | undefined = ctx.hasUI
@@ -191,7 +190,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 						input: (title, placeholder) => ctx.ui.input(title, placeholder, dismissedBy),
 					}
 				: undefined;
-			const request = { id: randomUUID(), toolCallId, command, cwd: ctx.cwd, escalation: adds ? asked : null };
+			const request = { id: randomUUID(), toolCallId, command, cwd: ctx.cwd, escalation: asksForMore ? asked : null };
 			const decision = await review(request, buildStages(settings.stages, prompter));
 			if (signal?.aborted) throw new Error("Command aborted");
 			pi.appendEntry(DECISION_ENTRY, decision);
@@ -237,14 +236,13 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 			// The switch may have gone off while the command ran, and then there is no escalation to send.
 			const hint = result.isError && on ? sandboxBlockHint(textOf(result.content), policy) : undefined;
-			const notes = [
-				...(keptNow === undefined
-					? []
-					: [
-							`The user keeps ${describePaths(keptNow)} open for the rest of this session, so later commands need no escalation for them.`,
-						]),
-				...(hint === undefined ? [] : [hint]),
-			];
+			const notes: string[] = [];
+			if (keptNow !== undefined) {
+				notes.push(
+					`The user keeps ${describePaths(keptNow)} open for the rest of this session, so later commands need no escalation for them.`,
+				);
+			}
+			if (hint !== undefined) notes.push(hint);
 			return { ...result, content: [...result.content, ...notes.map((text) => ({ type: "text" as const, text }))] };
 		},
 	});
