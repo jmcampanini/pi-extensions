@@ -215,7 +215,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			}
 
 			const byDefault = sandbox.applied(bySettings);
-			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, byDefault);
+			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, byDefault, sandbox);
 			if (asked !== null && asked.access !== "full") {
 				for (const path of asked.access.write) {
 					const problem = whyNotWritable(path, byDefault.readOnly, sandbox);
@@ -634,6 +634,7 @@ function resolveEscalation(
 	escalation: NonNullable<Static<typeof parameters>["escalation"]>,
 	where: { cwd: string; home: string },
 	byDefault: SandboxPolicy,
+	engine: Engine,
 ): Escalation | null {
 	if (escalation.access === "full") return { reason: escalation.reason, access: "full" };
 
@@ -642,7 +643,12 @@ function resolveEscalation(
 		network: (escalation.access.network ?? false) && !byDefault.network,
 		write: (escalation.access.write ?? [])
 			.map(absolute)
-			.filter((path) => modeAt(byDefault.paths, path) !== "write" || isProtected(path, byDefault.readOnly)),
+			.filter(
+				(path) =>
+					modeAt(byDefault.paths, path) !== "write" ||
+					isProtected(path, byDefault.readOnly) ||
+					opensHostProc(path, engine),
+			),
 		read: (escalation.access.read ?? []).map(absolute).filter((path) => modeAt(byDefault.paths, path) === "deny"),
 	};
 	const nothingNew = !access.network && access.write.length === 0 && access.read.length === 0;
@@ -657,7 +663,12 @@ function whyNotWritable(
 ): "missing" | "protected" | "host /proc" | undefined {
 	if (process.platform === "linux" && !existsSync(path)) return "missing";
 	if (isProtected(path, readOnly)) return "protected";
-	return !("problem" in engine) && engine.proc === "inherited" && takesInProc(path) ? "host /proc" : undefined;
+	return opensHostProc(path, engine) ? "host /proc" : undefined;
+}
+
+/** Whether the sandbox keeps the host's /proc and opening `path` for writing would make it writable, which no rule may. */
+function opensHostProc(path: string, engine: Engine | { problem: string }): boolean {
+	return !("problem" in engine) && engine.proc === "inherited" && takesInProc(path);
 }
 
 /** What the user is told when the sandbox keeps the host's /proc. */

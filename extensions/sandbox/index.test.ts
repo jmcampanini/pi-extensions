@@ -555,10 +555,10 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		);
 	});
 
-	it.runIf(hostProc)(
-		"refuses a write grant that takes in the host's /proc before anyone is asked, and runs the next command",
-		async () => {
-			const test = setup({}, { select: "Approve, and keep the paths for this session" });
+	it.runIf(hostProc).each([{}, { sandbox: { paths: { "/proc": "write" } } }])(
+		"refuses a write grant that takes in the host's /proc before anyone is asked, and runs the next command, with settings %j",
+		async (settings) => {
+			const test = setup(settings, { select: "Approve, and keep the paths for this session" });
 
 			await expect(
 				test.bash({
