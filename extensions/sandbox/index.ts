@@ -14,6 +14,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { type Engine, findEngine } from "./engine/engine.ts";
+import { takesInProc } from "./engine/linux/bubblewrap.ts";
 import { sandboxBlockHint } from "./hint.ts";
 import type { SpecificAccess } from "./access.ts";
 import {
@@ -181,6 +182,15 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		pi.appendEntry(GRANT_ENTRY, { write: opened.write, read: opened.read });
 	};
 
+	/** This machine's sandbox, found the first time it is needed. `bySettings` is what a command gets with no escalation. */
+	const engineFor = (ctx: ExtensionContext, bySettings: SandboxPolicy): Engine | { problem: string } => {
+		if (engine === undefined) {
+			engine = findEngine(bySettings.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
+			if (!("problem" in engine) && engine.proc === "inherited") tell(ctx, HOST_PROC, "info");
+		}
+		return engine;
+	};
+
 	const sandboxedBash = defineTool({
 		...piBash,
 		description: `${piBash.description} ${SANDBOX_DESCRIPTION}`,
@@ -197,21 +207,18 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			if ("problem" in settings) throw new Error(`Nothing runs, because ${settings.problem}`);
 			const where = placeOf(ctx);
 			const bySettings = resolvePolicy(settings, kept, where);
-			if (engine === undefined) {
-				engine = findEngine(bySettings.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
-				if (!("problem" in engine) && engine.proc === "inherited") tell(ctx, HOST_PROC, "info");
-			}
-			if ("problem" in engine) {
+			const sandbox = engineFor(ctx, bySettings);
+			if ("problem" in sandbox) {
 				throw new Error(
-					`Nothing runs, because the sandbox cannot start. ${engine.problem} The user can run commands without it with /sandbox off.`,
+					`Nothing runs, because the sandbox cannot start. ${sandbox.problem} The user can run commands without it with /sandbox off.`,
 				);
 			}
 
-			const byDefault = engine.applied(bySettings);
+			const byDefault = sandbox.applied(bySettings);
 			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, byDefault);
 			if (asked !== null && asked.access !== "full") {
 				for (const path of asked.access.write) {
-					const problem = whyNotWritable(path, byDefault.readOnly);
+					const problem = whyNotWritable(path, byDefault.readOnly, sandbox);
 					if (problem === "missing") {
 						throw new Error(
 							`The write path ${path} does not exist, and the sandbox can open only paths that do. Ask for a folder that exists.`,
@@ -220,6 +227,11 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 					if (problem === "protected") {
 						throw new Error(
 							`The write path ${path} stays read-only in the sandbox whatever is granted. Ask for "full" access if the command must write there.`,
+						);
+					}
+					if (problem === "host /proc") {
+						throw new Error(
+							`The write path ${path} cannot be opened where the sandbox keeps the host's /proc, because that would make /proc writable. Ask for "full" access if the command must write there.`,
 						);
 					}
 				}
@@ -285,7 +297,6 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 					`Nothing runs, because ${moved.path} now leads to ${moved.to}, and that is not where it led when the sandbox was set up. Only the user can settle this, by undoing the change or by naming ${moved.to} in the settings.`,
 				);
 			}
-			const sandbox = engine;
 			const sandboxed = createBashToolDefinition(ctx.cwd, {
 				...(commandPrefix === undefined ? {} : { commandPrefix }),
 				operations: {
@@ -459,7 +470,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		const where = placeOf(ctx);
 		const path = absolutePath(asked, where);
 		const now = resolvePolicy(settings, kept, where);
-		const problem = mode === "write" ? whyNotWritable(path, now.readOnly) : undefined;
+		const problem = mode === "write" ? whyNotWritable(path, now.readOnly, engineFor(ctx, now)) : undefined;
 		const reach = modeAt(now.paths, path);
 		const exists = existsSync(path);
 		if (problem === "protected") {
@@ -470,6 +481,11 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		} else if (problem === "missing") {
 			ctx.ui.notify(
 				`${path} does not exist, and the sandbox can open only paths that do, so nothing was opened.`,
+				"warning",
+			);
+		} else if (problem === "host /proc") {
+			ctx.ui.notify(
+				`${path} cannot be opened for writing where the sandbox keeps the host's /proc, because that would make /proc writable. Only a command run with no sandbox can write there.`,
 				"warning",
 			);
 		} else if (mode === "read" && !exists) {
@@ -634,9 +650,14 @@ function resolveEscalation(
 }
 
 /** Why opening `path` for writing could not do what it asks for, known before anyone is asked to approve it. */
-function whyNotWritable(path: string, readOnly: readonly ProtectedPath[]): "missing" | "protected" | undefined {
+function whyNotWritable(
+	path: string,
+	readOnly: readonly ProtectedPath[],
+	engine: Engine | { problem: string },
+): "missing" | "protected" | "host /proc" | undefined {
 	if (process.platform === "linux" && !existsSync(path)) return "missing";
-	return isProtected(path, readOnly) ? "protected" : undefined;
+	if (isProtected(path, readOnly)) return "protected";
+	return !("problem" in engine) && engine.proc === "inherited" && takesInProc(path) ? "host /proc" : undefined;
 }
 
 /** What the user is told when the sandbox keeps the host's /proc. */

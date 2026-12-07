@@ -23,8 +23,8 @@ const OWN_MOUNTS = [
 	{ flag: "--proc", path: PROC },
 ];
 
-/** How Bubblewrap reports that the kernel refused a fresh /proc. */
-const FRESH_PROC_REFUSED = /^bwrap: Can't mount proc on \/newroot\/proc: /m;
+/** How Bubblewrap reports that the kernel refused a fresh /proc. Releases before 0.12 name it /newroot/proc. */
+const FRESH_PROC_REFUSED = /^bwrap: Can't mount proc on (?:\/newroot)?\/proc: /m;
 
 /**
  * The /proc the sandbox can have, from a trial run with each: `trial` returns undefined when the run worked, else
@@ -35,6 +35,11 @@ export function chooseProcMount(trial: (proc: ProcMount) => string | undefined):
 	if (failure === undefined) return "own";
 	if (!FRESH_PROC_REFUSED.test(failure) || trial("inherited") !== undefined) return { failure };
 	return "inherited";
+}
+
+/** Whether making `path` writable would make /proc, or part of it, writable. */
+export function takesInProc(path: string): boolean {
+	return isInside(PROC, path) || isInside(path, PROC);
 }
 
 /**
@@ -68,7 +73,7 @@ export function planBubblewrap(
 	const mount = ({ path, mode }: PathRule): void => {
 		if (mode === "deny") return hide(path);
 		if (OWN_MOUNTS.some((mount) => mount.path === path)) return;
-		if (proc === "inherited" && mode === "write" && (isInside(PROC, path) || isInside(path, PROC))) {
+		if (proc === "inherited" && mode === "write" && takesInProc(path)) {
 			throw new Error(
 				`${path} cannot be writable in the sandbox on this machine, because that would make /proc writable. The kernel here refuses the sandbox a /proc of its own, so it keeps the host's, read-only. Ask for "full" access if a command must write there.`,
 			);

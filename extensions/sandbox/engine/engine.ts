@@ -72,8 +72,10 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 		);
 
 	const empty = { network: false, paths: [], readOnly: [] };
+	// The trial runs Bubblewrap itself, by its full path, so nothing found on PATH has a say in what the trial reports.
 	const proc = chooseProcMount((proc) => {
-		const trial = spawnSync(bubblewrap, ["--seccomp", "0", ...planWith(proc)(empty).args, "true"], {
+		const inSandbox = ["--seccomp", "0", ...planWith(proc)(empty).args, "--", bubblewrap, "--version"];
+		const trial = spawnSync(bubblewrap, inSandbox, {
 			input: filter,
 			encoding: "utf8",
 		});

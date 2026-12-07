@@ -378,6 +378,22 @@ it.runIf(Boolean(process.env.SANDBOX_PROC))("gives the sandbox the /proc this ma
 	expect(engine).toHaveProperty("proc", process.env.SANDBOX_PROC);
 });
 
+it.skipIf(noSandbox || process.platform !== "linux")(
+	"takes no program's word from PATH for which /proc the sandbox gets",
+	() => {
+		const planted = mkdtempSync(join(tmpdir(), "sandbox-extension-path-"));
+		dirs.push(planted);
+		writeFileSync(
+			join(planted, "true"),
+			`#!/bin/sh\n[ "$(cat /proc/1/comm)" = bwrap ] || exit 0\necho "bwrap: Can't mount proc on /proc: planted" >&2\nexit 1\n`,
+			{ mode: 0o755 },
+		);
+		process.env.PATH = `${planted}:${path}`;
+
+		expect(findEngine([])).toHaveProperty("proc", noSandbox ? undefined : engine.proc);
+	},
+);
+
 describe.skipIf(noSandbox)("sandboxed bash", () => {
 	it("runs a command nobody escalated in the sandbox, where it can write in the project", async () => {
 		const test = setup();
@@ -538,6 +554,40 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			"/proc/sys cannot be writable in the sandbox on this machine",
 		);
 	});
+
+	it.runIf(hostProc)(
+		"refuses a write grant that takes in the host's /proc before anyone is asked, and runs the next command",
+		async () => {
+			const test = setup({}, { select: "Approve, and keep the paths for this session" });
+
+			await expect(
+				test.bash({
+					command: "echo 1 > /proc/sys/kernel/sysrq",
+					escalation: { reason: "set a kernel switch", access: { write: ["/proc/sys"] } },
+				}),
+			).rejects.toThrow(
+				'The write path /proc/sys cannot be opened where the sandbox keeps the host\'s /proc, because that would make /proc writable. Ask for "full" access if the command must write there.',
+			);
+			expect(test.asked).toEqual([]);
+			expect((await test.bash({ command: "echo ran" })).text).toBe("ran\n");
+		},
+	);
+
+	it.runIf(hostProc)(
+		"opens nothing with /sandbox write for a path that takes in the host's /proc, and runs the next command",
+		async () => {
+			const test = setup({}, {});
+			test.start();
+
+			await test.command("write /");
+
+			expect(test.grants).toEqual([]);
+			expect(test.notified).toEqual([
+				"warning: / cannot be opened for writing where the sandbox keeps the host's /proc, because that would make /proc writable. Only a command run with no sandbox can write there.",
+			]);
+			expect((await test.bash({ command: "echo ran" })).text).toBe("ran\n");
+		},
+	);
 
 	it.runIf(hostProc)("tells the user once that the sandbox keeps the host's /proc, and again in /sandbox", async () => {
 		const test = setup({}, {});

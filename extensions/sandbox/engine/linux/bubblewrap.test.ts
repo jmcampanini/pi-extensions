@@ -378,9 +378,12 @@ describe("chooseProcMount", () => {
 		expect(tried).toEqual(["own"]);
 	});
 
-	it("keeps the host's /proc only when the kernel refused a fresh one and the host's works", () => {
-		expect(chooseProcMount(trials({ own: REFUSED }).trial)).toBe("inherited");
-	});
+	it.each([REFUSED, "bwrap: Can't mount proc on /proc: Operation not permitted"])(
+		"keeps the host's /proc only when the kernel refused a fresh one and the host's works: %s",
+		(refused) => {
+			expect(chooseProcMount(trials({ own: refused }).trial)).toBe("inherited");
+		},
+	);
 
 	it("reports the refused /proc when the host's does not work either", () => {
 		expect(chooseProcMount(trials({ own: REFUSED, inherited: "bwrap: something else" }).trial)).toEqual({
