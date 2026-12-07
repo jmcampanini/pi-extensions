@@ -9,18 +9,48 @@ export interface BubblewrapPlan {
 	leftovers: { path: string; kind: "file" | "folder" }[];
 }
 
+/**
+ * Where the sandbox's /proc comes from. `"own"` mounts a fresh one for its PID namespace. `"inherited"` keeps the
+ * host's, which the read-only bind of / leaves read-only, for hosts where the kernel refuses a fresh one.
+ */
+export type ProcMount = "own" | "inherited";
+
+const PROC = "/proc";
+
 /** The sandbox's own /dev and /proc, which the host's must never take the place of. */
 const OWN_MOUNTS = [
 	{ flag: "--dev", path: "/dev" },
-	{ flag: "--proc", path: "/proc" },
+	{ flag: "--proc", path: PROC },
 ];
+
+/** How Bubblewrap reports that the kernel refused a fresh /proc. */
+const FRESH_PROC_REFUSED = /^bwrap: Can't mount proc on \/newroot\/proc: /m;
+
+/**
+ * The /proc the sandbox can have, from a trial run with each: `trial` returns undefined when the run worked, else
+ * its error. Only a refused fresh /proc leads to the host's, so any other failure stays a failure.
+ */
+export function chooseProcMount(trial: (proc: ProcMount) => string | undefined): ProcMount | { failure: string } {
+	const failure = trial("own");
+	if (failure === undefined) return "own";
+	if (!FRESH_PROC_REFUSED.test(failure) || trial("inherited") !== undefined) return { failure };
+	return "inherited";
+}
 
 /**
  * Bubblewrap arguments that give a command the reach `policy` describes. The command goes after them.
  * A later mount covers an earlier one, so every path is mounted after the folders above it.
+ * With the host's /proc, a rule that would make /proc or a mount under it writable throws instead.
  */
-export function planBubblewrap(policy: SandboxPolicy, kindOf: (path: string) => PathKind): BubblewrapPlan {
-	const args = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--die-with-parent"];
+export function planBubblewrap(
+	policy: SandboxPolicy,
+	kindOf: (path: string) => PathKind,
+	proc: ProcMount = "own",
+): BubblewrapPlan {
+	const own = proc === "own" ? OWN_MOUNTS : OWN_MOUNTS.filter((mount) => mount.path !== PROC);
+	const args = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid"];
+	if (proc === "own") args.push("--proc", PROC);
+	args.push("--die-with-parent");
 	const leftovers: BubblewrapPlan["leftovers"] = [];
 	if (!policy.network) args.push("--unshare-net");
 
@@ -37,10 +67,15 @@ export function planBubblewrap(policy: SandboxPolicy, kindOf: (path: string) => 
 
 	const mount = ({ path, mode }: PathRule): void => {
 		if (mode === "deny") return hide(path);
-		if (OWN_MOUNTS.some((own) => own.path === path)) return;
+		if (OWN_MOUNTS.some((mount) => mount.path === path)) return;
+		if (proc === "inherited" && mode === "write" && (isInside(PROC, path) || isInside(path, PROC))) {
+			throw new Error(
+				`${path} cannot be writable in the sandbox on this machine, because that would make /proc writable. The kernel here refuses the sandbox a /proc of its own, so it keeps the host's, read-only. Ask for "full" access if a command must write there.`,
+			);
+		}
 
 		args.push(mode === "write" ? "--bind-try" : "--ro-bind-try", path, path);
-		for (const own of OWN_MOUNTS) if (isInside(own.path, path)) args.push(own.flag, own.path);
+		for (const mount of own) if (isInside(mount.path, path)) args.push(mount.flag, mount.path);
 	};
 
 	/** Keeps a protected path read-only. A hidden one is left hidden, since binding it would bring its contents back. */

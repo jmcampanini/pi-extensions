@@ -197,7 +197,10 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			if ("problem" in settings) throw new Error(`Nothing runs, because ${settings.problem}`);
 			const where = placeOf(ctx);
 			const bySettings = resolvePolicy(settings, kept, where);
-			engine ??= findEngine(bySettings.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
+			if (engine === undefined) {
+				engine = findEngine(bySettings.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
+				if (!("problem" in engine) && engine.proc === "inherited") tell(ctx, HOST_PROC, "info");
+			}
 			if ("problem" in engine) {
 				throw new Error(
 					`Nothing runs, because the sandbox cannot start. ${engine.problem} The user can run commands without it with /sandbox off.`,
@@ -433,7 +436,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 	const state = (ctx: ExtensionContext): string => {
 		const beyond = beyondDefaults(ctx);
-		if (on) return `The sandbox is on. /sandbox off switches it.${beyond}`;
+		const hostProc =
+			engine !== undefined && !("problem" in engine) && engine.proc === "inherited" ? ` ${HOST_PROC}` : "";
+		if (on) return `The sandbox is on. /sandbox off switches it.${hostProc}${beyond}`;
 		return `The sandbox is off. /sandbox on switches it.${beyond === "" ? "" : ` This holds once it is on again.${beyond}`}`;
 	};
 
@@ -633,6 +638,10 @@ function whyNotWritable(path: string, readOnly: readonly ProtectedPath[]): "miss
 	if (process.platform === "linux" && !existsSync(path)) return "missing";
 	return isProtected(path, readOnly) ? "protected" : undefined;
 }
+
+/** What the user is told when the sandbox keeps the host's /proc. */
+export const HOST_PROC =
+	"The kernel here refuses the sandbox a /proc of its own, so sandboxed commands see the host's /proc, read-only, and can list every process it shows. They still cannot signal those processes, and no path that takes in /proc can be made writable.";
 
 /** Says something to the user: on the screen when Pi has one, and otherwise on the error stream, as in print mode. */
 function tell(ctx: ExtensionContext, message: string, level: "info" | "warning"): void {
