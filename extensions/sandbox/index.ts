@@ -420,7 +420,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				);
 			} else {
 				ctx.ui.notify(
-					`The network is off for this session.${on ? " A command that needs it has to ask with an escalation." : whileOff()}`,
+					`The network is off by default for this session.${on ? " A command can still reach it through an approval rule or an approved escalation." : whileOff()}`,
 					"info",
 				);
 			}

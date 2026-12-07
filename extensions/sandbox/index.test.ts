@@ -1014,7 +1014,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 			const held = ` The network is on for this session.\nThis session can also write:\n  ${outside}`;
 			expect(test.notified).toEqual([
-				"info: The network is off for this session. The sandbox is off now, so this counts once it is on again.",
+				"info: The network is off by default for this session. The sandbox is off now, so this counts once it is on again.",
 				"warning: The network is on for this session. Every sandboxed command can reach it, and nothing asks first. /sandbox network off switches it back, and a restart, /reload, /new, or /resume returns it to what the settings say. The sandbox is off now, so this counts once it is on again.",
 				`info: The sandbox is off. /sandbox on switches it. This holds once it is on again.${held}`,
 				`info: The sandbox is on.${held}`,
@@ -1109,7 +1109,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(test.asked).toEqual([]);
 			expect(test.notified).toEqual([
 				"warning: The network is on for this session. Every sandboxed command can reach it, and nothing asks first. /sandbox network off switches it back, and a restart, /reload, /new, or /resume returns it to what the settings say.",
-				"info: The network is off for this session. A command that needs it has to ask with an escalation.",
+				"info: The network is off by default for this session. A command can still reach it through an approval rule or an approved escalation.",
 			]);
 		});
 
@@ -1128,7 +1128,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 				"info: The network is on for sandboxed commands. /sandbox network off switches it for this session.",
 				"warning: /sandbox network takes on or off, and the network is on now.",
 				"info: The network is already on for sandboxed commands.",
-				"info: The network is off for this session. A command that needs it has to ask with an escalation.",
+				"info: The network is off by default for this session. A command can still reach it through an approval rule or an approved escalation.",
 				"info: The sandbox is on. /sandbox off switches it. The network is off for this session.",
 			]);
 		});
