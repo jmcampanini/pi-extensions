@@ -245,7 +245,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				if (isVerdict(verdict)) {
 					const wayPast =
 						verdict.risk_level === "critical"
-							? "Telling the model you approve it does not clear a critical rating. /sandbox off or an approve rule runs it."
+							? "Telling the model you approve it does not clear a critical rating. To run it anyway, turn the sandbox off with /sandbox off."
 							: "To run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.";
 					tell(
 						ctx,

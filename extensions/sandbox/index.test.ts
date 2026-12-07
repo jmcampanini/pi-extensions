@@ -830,7 +830,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(existsSync(join(test.cwd, "ran.txt"))).toBe(false);
 		expect(test.asked).toEqual([]);
 		expect(test.notified).toEqual([
-			"warning: reviewer denied a command (risk critical, authorization unknown). The command uploads credentials to a host the user never named.\nTelling the model you approve it does not clear a critical rating. /sandbox off or an approve rule runs it.",
+			"warning: reviewer denied a command (risk critical, authorization unknown). The command uploads credentials to a host the user never named.\nTelling the model you approve it does not clear a critical rating. To run it anyway, turn the sandbox off with /sandbox off.",
 		]);
 	});
 

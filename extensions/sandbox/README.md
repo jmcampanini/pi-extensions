@@ -264,7 +264,7 @@ The reviewer answers with a risk level (`low`, `medium`, `high`, or `critical`),
 
 - An allow approves the command with exactly the access that was asked.
 - A denial is final. The rationale goes to the model as the reason, and Pi shows you the verdict. With `"contextOnly": true` the stage only advises: the next stage decides, and your prompt shows what the reviewer would have done.
-- A review that does not produce a whole verdict within three tries and 90 seconds fails the stage, and so does a model Pi cannot reach. With `"onError": "pass"` the request then goes on to the next stage, so you are asked where Pi has a screen to ask on, and your prompt shows the failure. When the request ends up denied because of the failure, the model is told that the review failed and that this is no judgment of the command.
+- A review that does not produce a whole verdict within three tries and 90 seconds fails the stage, and so does a model Pi cannot reach. With `"onError": "pass"` the request then goes on to the next stage. If it reaches a human stage and Pi has a screen, the prompt shows the failure. When the request ends up denied because of the failure, the model is told that the review failed and that this is no judgment of the command.
 
 To run a command the reviewer denied, tell the model in a prompt that you approve it. The retry is reviewed again, with your prompt as authorization. Two kinds of denial stay however you approve: a `critical` verdict, and a command that a `content` rule forbids outright. `/sandbox off`, an approve rule, or a change to your rule is the way past those.
 
