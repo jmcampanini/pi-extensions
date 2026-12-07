@@ -137,6 +137,7 @@ The settings say what every session starts with. The `/sandbox` command and one 
 - A path opened for the session behaves like an entry in `paths`. It opens the path that was named and nothing above it.
 - The rest of the line is the path, so a path with spaces needs no quotes. One pair of quotes around it is taken off.
 - `/sandbox write` cannot open a path the sandbox keeps read-only, such as `.pi`. On Linux the path must already exist. It warns when the path takes in your home folder.
+- `/sandbox read` opens nothing for a path that does not exist.
 - With the network on, every later command reaches it and nothing asks first. A sandboxed command can read most of the machine, so the hidden paths are then all that keeps a file from being sent somewhere. Only you can switch it, and the approval prompt never offers it. The footer shows `sandbox network on` whenever sandboxed commands reach the network, whether the command or the settings switched it on.
 - When the model asks for paths with an escalation, the prompt offers to keep them. See [Stages](#stages).
 - A path opened here cannot be closed again on its own. `/reload` returns the session to what the settings say.
@@ -164,7 +165,7 @@ A wrong setting elsewhere in the section only raises a warning while the sandbox
 | `sandbox-by-default` | Approves a command that carries no escalation, to run in the default sandbox. Passes an escalation on. |
 | `human` | Asks you to approve or deny, showing the access asked, with each path on its own line when there are several, the command, the model's reason, and what up to five earlier stages left as context. Paths are shown in full, and a long command or reason is cut so the question stays on screen, with a line that says how much was left out. Passes when Pi has no screen to ask on, as in print and JSON modes. |
 
-When you approve, the command runs with exactly the access that was asked. When the request names paths, a third choice, "Approve, and keep the paths for this session", also opens those paths for every later command in the session. It keeps the paths that were asked and never the network. The model is told which paths stay open. An escalation that asks only for what the sandbox already gives is no escalation, so the command is reviewed as if it had been sent without one. When you deny, a second prompt takes an optional note, and the note becomes the reason the model receives. Dismissing the question denies without a note.
+When you approve, the command runs with exactly the access that was asked. When the request names paths, a third choice, "Approve, and keep the paths for this session", also opens those paths for every later command in the session. It keeps the paths that were asked and never the network. The model is told which paths stay open. What the sandbox already gives is left out of an escalation before anyone reviews it, so the prompt shows only what is new. An escalation with nothing new is no escalation, and the command is reviewed as if it had been sent without one. When you deny, a second prompt takes an optional note, and the note becomes the reason the model receives. Dismissing the question denies without a note.
 
 
 ### Rules
@@ -221,7 +222,7 @@ Access granted by an approval adds to this for one command and takes nothing awa
 
 - A denial reads `Denied by <stage id>. <reason>`. When no stage decided, the stage id is `pipeline`.
 - When a sandboxed command fails and its output looks like a block, one line is appended, such as `This looks like a sandbox block on /home/me/.npm/_cacache. Re-send with an escalation if the command needs more access.`
-- When you keep an escalation's paths for the session, one line after the command's output names them and says later commands need no escalation for them.
+- When you keep an escalation's paths for the session, a note after the command's output lists them and says later commands need no escalation for them.
 - Context stays between the stages. The model never sees it.
 
 Each decision is also saved in the session file as a `sandbox-decision` entry, with the stage that decided, its reason, the access granted, and the context.

@@ -47,7 +47,7 @@ export const GRANT_ENTRY = "sandbox-grant";
 /** Custom session entry that records each time the user switches the network on or off with /sandbox network. */
 export const NETWORK_ENTRY = "sandbox-network";
 
-const COMMAND_WORDS = ["on", "off", "write ", "read ", "network", "network on", "network off"];
+const COMMAND_WORDS = ["on", "off", "write", "read", "network", "network off", "network on"];
 
 const ON_MACOS = process.platform === "darwin";
 
@@ -238,7 +238,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			const notes: string[] = [];
 			if (keptNow !== undefined) {
 				notes.push(
-					`The user keeps ${describePaths(keptNow)} open for the rest of this session, so later commands need no escalation for them.`,
+					`The user keeps these paths open for the rest of this session, so later commands need no escalation for them:${listed(
+						[...keptNow.write.map((path) => `write ${path}`), ...keptNow.read.map((path) => `read ${path}`)],
+					)}`,
 				);
 			}
 			if (hint !== undefined) notes.push(hint);
@@ -330,9 +332,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	};
 
 	const state = (ctx: ExtensionContext): string => {
-		if (on) return `The sandbox is on. /sandbox off switches it.${beyondDefaults(ctx)}`;
-		const added = sessionAdded();
-		return `The sandbox is off. /sandbox on switches it.${added === "" ? "" : ` It comes back with what this session added.${added}`}`;
+		const beyond = beyondDefaults(ctx);
+		if (on) return `The sandbox is on. /sandbox off switches it.${beyond}`;
+		return `The sandbox is off. /sandbox on switches it.${beyond === "" ? "" : ` This holds once it is on again.${beyond}`}`;
 	};
 
 	const whileOff = (): string => (on ? "" : " The sandbox is off now, so this counts once it is on again.");
@@ -360,16 +362,26 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				"warning",
 			);
 		} else if (problem === "missing") {
-			ctx.ui.notify(`${path} does not exist, and the sandbox can open only paths that do.`, "warning");
+			ctx.ui.notify(
+				`${path} does not exist, and the sandbox can open only paths that do, so nothing was opened.`,
+				"warning",
+			);
+		} else if (mode === "read" && !existsSync(path)) {
+			ctx.ui.notify(`${path} does not exist, so nothing was opened.`, "warning");
 		} else if (reach === "write" || reach === mode) {
-			ctx.ui.notify(`Sandboxed commands can already ${mode} ${path}.`, "info");
+			ctx.ui.notify(
+				`Sandboxed commands can already ${mode} ${path}.${existsSync(path) ? "" : " It does not exist yet."}`,
+				"info",
+			);
 		} else {
 			keep({ write: [], read: [], [mode]: [path] });
 			const holdsHome = mode === "write" && isInside(where.home, path);
 			ctx.ui.notify(
 				`Sandboxed commands can ${mode} ${path} for the rest of this session.${
-					holdsHome ? " That takes in your home folder, with the files that run when a shell starts." : ""
-				}${existsSync(path) ? "" : mode === "write" ? " It does not exist yet, so a command can create it." : " It does not exist yet."}${whileOff()}`,
+					holdsHome
+						? " That takes in your home folder, with the files that run when a shell starts. A restart, /reload, /new, or /resume returns the session to what the settings say."
+						: ""
+				}${existsSync(path) ? "" : " It does not exist yet, so a command can create it."}${whileOff()}`,
 				holdsHome ? "warning" : "info",
 			);
 		}
@@ -385,7 +397,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		const network = settings.network ? "on" : "off";
 		if (word === "") {
 			ctx.ui.notify(
-				`The network is ${network} for sandboxed commands. /sandbox network ${settings.network ? "off" : "on"} switches it for this session.`,
+				`The network is ${network} for sandboxed commands. /sandbox network ${settings.network ? "off" : "on"} switches it for this session.${
+					on ? "" : " The sandbox is off now, so bash commands reach the network whatever this says."
+				}`,
 				"info",
 			);
 		} else if (word !== "on" && word !== "off") {
@@ -403,7 +417,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				);
 			} else {
 				ctx.ui.notify(
-					`The network is off for this session.${on ? " A command that needs it asks first." : whileOff()}`,
+					`The network is off for this session.${on ? " A command that needs it has to ask with an escalation." : whileOff()}`,
 					"info",
 				);
 			}
@@ -413,11 +427,15 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	pi.registerCommand("sandbox", {
 		description: "Switch the sandbox for bash commands, or open a path or the network, for this session",
 		getArgumentCompletions: (prefix) => {
-			// A command typed in full is offered nothing more, or Enter would take an offer where it should send
-			// the command, and `/sandbox network` would become `/sandbox network on`.
-			if (COMMAND_WORDS.includes(prefix)) return null;
+			// A command typed in full, with or without a space after it, is offered nothing more, or Enter would
+			// take an offer where it should send the command, and `/sandbox network` would become one that
+			// switches the network.
+			if (COMMAND_WORDS.includes(prefix.trimEnd())) return null;
 			const words = COMMAND_WORDS.filter((word) => word.startsWith(prefix));
-			return words.length > 0 ? words.map((word) => ({ value: word, label: word.trim() })) : null;
+			const takesPath = (word: string): boolean => word === "write" || word === "read";
+			return words.length > 0
+				? words.map((word) => ({ value: takesPath(word) ? `${word} ` : word, label: word }))
+				: null;
 		},
 		handler: async (args, ctx) => {
 			const [, typed = "", rest = ""] = /^(\S*)\s*(.*)$/s.exec(args.trim()) ?? [];
@@ -460,23 +478,6 @@ function unquoted(text: string): string {
 	return /^(["'])(.*)\1$/s.exec(text)?.[2] ?? text;
 }
 
-/** The paths of an access as one line, such as `write /a, /b; read /c`. */
-function describePaths(access: Pick<SpecificAccess, "write" | "read">): string {
-	return [
-		...(access.write.length > 0 ? [`write ${access.write.join(", ")}`] : []),
-		...(access.read.length > 0 ? [`read ${access.read.join(", ")}`] : []),
-	].join("; ");
-}
-
-/** Whether the sandbox already gives everything an escalation asks for. */
-function alreadyOpen(access: SpecificAccess, policy: SandboxPolicy): boolean {
-	return (
-		(!access.network || policy.network) &&
-		access.write.every((path) => modeAt(policy.paths, path) === "write" && !isProtected(path, policy.readOnly)) &&
-		access.read.every((path) => modeAt(policy.paths, path) !== "deny")
-	);
-}
-
 function placeOf(ctx: { cwd: string }): { cwd: string; home: string } {
 	return { cwd: ctx.cwd, home: homedir() };
 }
@@ -503,9 +504,9 @@ function shellOptions(pi: ExtensionAPI): { shellPath?: string; commandPrefix?: s
 }
 
 /**
- * The model's escalation as reviewers read it: what the model left out is filled in, and every path is absolute.
- * An escalation that asks only for what `byDefault` gives, the sandbox a command gets without asking, is none at
- * all, so the command is reviewed exactly as if the model had sent it without one.
+ * The model's escalation as reviewers read it: every path is absolute, and what `byDefault` gives, the sandbox a
+ * command gets without asking, is left out, so reviewers see only what is new. An escalation with nothing new is
+ * none at all, and the command is then reviewed exactly as if the model had sent it without one.
  */
 function resolveEscalation(
 	escalation: NonNullable<Static<typeof parameters>["escalation"]>,
@@ -516,11 +517,14 @@ function resolveEscalation(
 
 	const absolute = (path: string): string => absolutePath(path, where);
 	const access = {
-		network: escalation.access.network ?? false,
-		write: (escalation.access.write ?? []).map(absolute),
-		read: (escalation.access.read ?? []).map(absolute),
+		network: (escalation.access.network ?? false) && !byDefault.network,
+		write: (escalation.access.write ?? [])
+			.map(absolute)
+			.filter((path) => modeAt(byDefault.paths, path) !== "write" || isProtected(path, byDefault.readOnly)),
+		read: (escalation.access.read ?? []).map(absolute).filter((path) => modeAt(byDefault.paths, path) === "deny"),
 	};
-	return alreadyOpen(access, byDefault) ? null : { reason: escalation.reason, access };
+	const nothingNew = !access.network && access.write.length === 0 && access.read.length === 0;
+	return nothingNew ? null : { reason: escalation.reason, access };
 }
 
 /** Why opening `path` for writing could not do what it asks for, known before anyone is asked to approve it. */

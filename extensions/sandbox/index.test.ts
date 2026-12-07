@@ -258,13 +258,16 @@ describe("the sandbox switch", () => {
 	it("offers its words while one is being typed, and nothing once it is typed in full", () => {
 		const test = setup({}, {});
 
-		expect(test.completions("")).toEqual(["on", "off", "write ", "read ", "network", "network on", "network off"]);
+		expect(test.completions("")).toEqual(["on", "off", "write ", "read ", "network", "network off", "network on"]);
 		expect(test.completions("of")).toEqual(["off"]);
 		expect(test.completions("off")).toBeUndefined();
-		expect(test.completions("netw")).toEqual(["network", "network on", "network off"]);
+		expect(test.completions("netw")).toEqual(["network", "network off", "network on"]);
 		expect(test.completions("network")).toBeUndefined();
-		expect(test.completions("network ")).toEqual(["network on", "network off"]);
+		expect(test.completions("network ")).toBeUndefined();
+		expect(test.completions("network o")).toEqual(["network off", "network on"]);
 		expect(test.completions("network on")).toBeUndefined();
+		expect(test.completions("wr")).toEqual(["write "]);
+		expect(test.completions("write")).toBeUndefined();
 		expect(test.completions("write ")).toBeUndefined();
 		expect(test.completions("maybe")).toBeUndefined();
 	});
@@ -890,10 +893,13 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 				escalation: { reason: "the same folder", access: { write: [outside] } },
 			});
 			answers.select = "Approve";
-			await test.bash({ command: "true", escalation: { reason: "needs it", access: { network: true } } });
+			await test.bash({
+				command: "true",
+				escalation: { reason: "needs it", access: { network: true, write: [outside] } },
+			});
 
 			expect(first).toEqual({
-				text: `made\n\nThe user keeps write ${outside} open for the rest of this session, so later commands need no escalation for them.`,
+				text: `made\n\nThe user keeps these paths open for the rest of this session, so later commands need no escalation for them:\n  write ${outside}`,
 				isError: false,
 			});
 			expect(second.isError).toBe(false);
@@ -901,6 +907,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(again.isError).toBe(false);
 			expect(existsSync(join(outside, "third"))).toBe(true);
 			expect(test.asked).toHaveLength(2);
+			expect(test.asked[1]).toBe("Run this command with the sandbox plus network?\n\ntrue\n\nReason: needs it");
 			expect(test.grants).toEqual([{ write: [outside], read: [] }]);
 			expect(test.decisions.map((decision) => decision.decidedBy)).toEqual([
 				"human",
@@ -943,16 +950,13 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(result.isError).toBe(false);
 			expect(existsSync(join(outside, "file"))).toBe(true);
 			expect(test.asked).toEqual([]);
-			expect(test.grants).toEqual([
-				{ write: [outside], read: [] },
-				{ write: [], read: [`${process.env.HOME}/.ssh/sandbox-test-not-there`] },
-			]);
+			expect(test.grants).toEqual([{ write: [outside], read: [] }]);
 			expect(test.notified).toEqual([
 				`info: Sandboxed commands can write ${outside} for the rest of this session.`,
 				`info: Sandboxed commands can already write ${outside}.`,
 				`info: Sandboxed commands can already read ${outside}/with space.`,
-				`info: Sandboxed commands can read ${process.env.HOME}/.ssh/sandbox-test-not-there for the rest of this session. It does not exist yet.`,
-				`info: The sandbox is on. /sandbox off switches it.\nThis session can also write:\n  ${outside}\nThis session can also read:\n  ${process.env.HOME}/.ssh/sandbox-test-not-there`,
+				`warning: ${process.env.HOME}/.ssh/sandbox-test-not-there does not exist, so nothing was opened.`,
+				`info: The sandbox is on. /sandbox off switches it.\nThis session can also write:\n  ${outside}`,
 			]);
 		});
 
@@ -965,7 +969,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			await test.command("write ~");
 
 			expect(test.notified).toEqual([
-				`warning: Sandboxed commands can write ${fakeHome} for the rest of this session. That takes in your home folder, with the files that run when a shell starts.`,
+				`warning: Sandboxed commands can write ${fakeHome} for the rest of this session. That takes in your home folder, with the files that run when a shell starts. A restart, /reload, /new, or /resume returns the session to what the settings say.`,
 			]);
 		});
 
@@ -987,7 +991,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(test.notified).toEqual([
 				"info: The network is off for this session. The sandbox is off now, so this counts once it is on again.",
 				"warning: The network is on for this session. Every sandboxed command can reach it, and nothing asks first. /sandbox network off switches it back, and a restart, /reload, /new, or /resume returns it to what the settings say. The sandbox is off now, so this counts once it is on again.",
-				`info: The sandbox is off. /sandbox on switches it. It comes back with what this session added.${held}`,
+				`info: The sandbox is off. /sandbox on switches it. This holds once it is on again.${held}`,
 				`info: The sandbox is on.${held}`,
 			]);
 			expect(test.statuses.at(-1)).toBe("sandbox network on");
@@ -998,13 +1002,18 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 			test.start();
 			await test.command("");
+			await test.command("off");
+			await test.command("");
+			await test.command("network");
 
-			expect(test.statuses).toEqual(["sandbox network on"]);
-			expect(test.notified).toEqual([
+			expect(test.statuses).toEqual(["sandbox network on", "sandbox off"]);
+			expect(test.notified.filter((message) => !message.startsWith("warning: The sandbox is off."))).toEqual([
 				`info: These sandbox.paths entries name a path that does not exist, so check their spelling:\n  shraed${
 					process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
 				}`,
 				"info: The sandbox is on. /sandbox off switches it. The network is on, as the settings say.",
+				"info: The sandbox is off. /sandbox on switches it. This holds once it is on again. The network is on, as the settings say.",
+				"info: The network is on for sandboxed commands. /sandbox network off switches it for this session. The sandbox is off now, so bash commands reach the network whatever this says.",
 			]);
 		});
 
@@ -1047,7 +1056,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 			expect(test.grants).toEqual([]);
 			expect(test.notified).toEqual([
-				"warning: /nonexistent/cache does not exist, and the sandbox can open only paths that do.",
+				"warning: /nonexistent/cache does not exist, and the sandbox can open only paths that do, so nothing was opened.",
 			]);
 		});
 
@@ -1075,7 +1084,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(test.asked).toEqual([]);
 			expect(test.notified).toEqual([
 				"warning: The network is on for this session. Every sandboxed command can reach it, and nothing asks first. /sandbox network off switches it back, and a restart, /reload, /new, or /resume returns it to what the settings say.",
-				"info: The network is off for this session. A command that needs it asks first.",
+				"info: The network is off for this session. A command that needs it has to ask with an escalation.",
 			]);
 		});
 
@@ -1094,7 +1103,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 				"info: The network is on for sandboxed commands. /sandbox network off switches it for this session.",
 				"warning: /sandbox network takes on or off, and the network is on now.",
 				"info: The network is already on for sandboxed commands.",
-				"info: The network is off for this session. A command that needs it asks first.",
+				"info: The network is off for this session. A command that needs it has to ask with an escalation.",
 				"info: The sandbox is on. /sandbox off switches it. The network is off for this session.",
 			]);
 		});
