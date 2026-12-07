@@ -182,21 +182,13 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		pi.appendEntry(GRANT_ENTRY, { write: opened.write, read: opened.read });
 	};
 
-	/**
-	 * This machine's sandbox, found the first time it is needed. `bySettings` is what a command gets with no
-	 * escalation. Finding one that keeps the host's /proc tells the user so, unless the caller is about to.
-	 */
-	const engineFor = (
-		ctx: ExtensionContext,
-		bySettings: SandboxPolicy,
-		callerTells = false,
-	): Engine | { problem: string } => {
-		if (engine === undefined) {
-			engine = findEngine(bySettings.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
-			if (!callerTells && !("problem" in engine) && engine.proc === "inherited") tell(ctx, HOST_PROC, "info");
-		}
+	/** This machine's sandbox, found the first time it is needed. `bySettings` is what a command gets with no escalation. */
+	const engineFor = (bySettings: SandboxPolicy): Engine | { problem: string } => {
+		engine ??= findEngine(bySettings.paths.filter((rule) => rule.mode === "write").map((rule) => rule.path));
 		return engine;
 	};
+	/** Whether the user has been told that the sandbox keeps the host's /proc, on the first command or by /sandbox. */
+	let saidHostProc = false;
 
 	const sandboxedBash = defineTool({
 		...piBash,
@@ -214,7 +206,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			if ("problem" in settings) throw new Error(`Nothing runs, because ${settings.problem}`);
 			const where = placeOf(ctx);
 			const bySettings = resolvePolicy(settings, kept, where);
-			const sandbox = engineFor(ctx, bySettings);
+			const sandbox = engineFor(bySettings);
 			if ("problem" in sandbox) {
 				throw new Error(
 					`Nothing runs, because the sandbox cannot start. ${sandbox.problem} The user can run commands without it with /sandbox off.`,
@@ -223,6 +215,10 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 			const refused = entryOpeningHostProc(bySettings, sandbox);
 			if (refused !== undefined) throw new Error(`Nothing runs, because ${refused}`);
+			if (sandbox.proc === "inherited" && !saidHostProc) {
+				saidHostProc = true;
+				tell(ctx, HOST_PROC, "info");
+			}
 
 			const byDefault = sandbox.applied(bySettings);
 			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, byDefault);
@@ -436,7 +432,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		const settings = on ? settingsFor(ctx) : undefined;
 		if (settings === undefined || "problem" in settings) return undefined;
 		const bySettings = resolvePolicy(settings, kept, placeOf(ctx));
-		const found = engineFor(ctx, bySettings, true);
+		const found = engineFor(bySettings);
 		const refused = entryOpeningHostProc(bySettings, found);
 		return { found, ...(refused === undefined ? {} : { refused }) };
 	};
@@ -474,8 +470,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	const state = (ctx: ExtensionContext): string => {
 		const beyond = beyondDefaults(ctx);
 		const found = sandboxNow(ctx)?.found;
-		const hostProc = found !== undefined && !("problem" in found) && found.proc === "inherited" ? ` ${HOST_PROC}` : "";
-		if (on) return `The sandbox is on. /sandbox off switches it.${hostProc}${beyond}`;
+		const hostProc = found !== undefined && !("problem" in found) && found.proc === "inherited";
+		if (hostProc) saidHostProc = true;
+		if (on) return `The sandbox is on. /sandbox off switches it.${hostProc ? ` ${HOST_PROC}` : ""}${beyond}`;
 		return `The sandbox is off. /sandbox on switches it.${beyond === "" ? "" : ` This holds once it is on again.${beyond}`}`;
 	};
 
@@ -496,7 +493,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		const where = placeOf(ctx);
 		const path = absolutePath(asked, where);
 		const now = resolvePolicy(settings, kept, where);
-		const problem = mode === "write" ? whyNotWritable(path, now.readOnly, engineFor(ctx, now)) : undefined;
+		const problem = mode === "write" ? whyNotWritable(path, now.readOnly, engineFor(now)) : undefined;
 		const reach = modeAt(now.paths, path);
 		const exists = existsSync(path);
 		if (problem === "protected") {

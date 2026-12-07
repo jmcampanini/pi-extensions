@@ -616,6 +616,16 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		]);
 	});
 
+	it.runIf(hostProc)("tells the user on the first command when only /sandbox on came before it", async () => {
+		const test = setup({}, {});
+		test.start();
+
+		await test.command("on");
+		await test.bash({ command: "true" });
+
+		expect(test.machineNotes).toEqual([`info: ${HOST_PROC}`]);
+	});
+
 	it.runIf(hostProc)("says in /sandbox that it keeps the host's /proc before any command has run", async () => {
 		const test = setup({}, {});
 		test.start();
