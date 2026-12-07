@@ -719,26 +719,23 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		expect(result).toEqual({ text: "done\n", isError: false });
 		expect(test.asked).toEqual([]);
-		expect(test.decisions[0]).toMatchObject({ decidedBy: "human", access: "sandbox" });
+		expect(test.decisions[0]).toMatchObject({ decidedBy: "sandbox-by-default", access: "sandbox" });
 	});
 
-	it("still lets a rule after the default stage deny an escalation for what the sandbox already gives", async () => {
-		const test = setup(
-			{
-				sandbox: {
-					stages: [
-						{ id: "sandbox-by-default", type: "sandbox-by-default" },
-						{ id: "late-rules", type: "rules", rules: [{ words: ["echo"], outcome: "deny", reason: "No echo." }] },
-						{ id: "human", type: "human" },
-					],
-				},
-			},
-			{ select: "Approve" },
-		);
+	it("reviews an escalation for what the sandbox already gives exactly as the same command with none", async () => {
+		const stages = (...rest: unknown[]) => ({ sandbox: { stages: [{ id: "human", type: "human" }, ...rest] } });
+		const redundant = { reason: "read it", access: { read: ["/usr"] } };
 
-		await expect(
-			test.bash({ command: "echo hi", escalation: { reason: "read it", access: { read: ["/usr"] } } }),
-		).rejects.toThrow("Denied by late-rules. No echo.");
+		const asked = setup(stages(), { select: "Deny" });
+		await expect(asked.bash({ command: "echo hi", escalation: redundant })).rejects.toThrow("Denied by human.");
+		expect(asked.asked).toEqual(["Run this command with the default sandbox?\n\necho hi"]);
+
+		const noScreen = setup(
+			stages({ id: "rules", type: "rules", rules: [{ words: ["echo"], outcome: "deny", reason: "No echo." }] }),
+		);
+		await expect(noScreen.bash({ command: "echo hi", escalation: redundant })).rejects.toThrow(
+			"Denied by rules. No echo.",
+		);
 	});
 
 	it.runIf(process.platform === "darwin")(
@@ -908,7 +905,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(test.decisions.map((decision) => decision.decidedBy)).toEqual([
 				"human",
 				"sandbox-by-default",
-				"human",
+				"sandbox-by-default",
 				"human",
 			]);
 		});
@@ -930,6 +927,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		it("opens a path the user names with /sandbox write, and says what the session holds", async () => {
 			const outside = outsideFolder();
+			process.env.HOME = outsideFolder();
 			const test = setup({}, {});
 			test.start();
 

@@ -15,7 +15,6 @@ const ESCALATED: ReviewRequest = {
 	escalation: {
 		reason: "needs the registry",
 		access: { network: true, write: ["~/.npm"], read: [] },
-		alreadyOpen: false,
 	},
 };
 
@@ -62,7 +61,6 @@ describe("the human stage", () => {
 				escalation: {
 					reason: "cache",
 					access: { network: false, write: ["~/.npm"], read: [] },
-					alreadyOpen: false,
 				},
 			},
 			[],
@@ -105,10 +103,7 @@ describe("the human stage", () => {
 		const { stage, asked } = human({ select: "Approve" });
 		const command = Array.from({ length: 40 }, (_, line) => `echo line-${line + 1}`).join("\n");
 
-		await stage.review(
-			{ ...PLAIN, command, escalation: { reason: "r".repeat(400), access: "full", alreadyOpen: false } },
-			[],
-		);
+		await stage.review({ ...PLAIN, command, escalation: { reason: "r".repeat(400), access: "full" } }, []);
 
 		expect(asked.select[0]!.split("\n")).toEqual([
 			"Run this command with no sandbox?",
@@ -141,7 +136,7 @@ describe("the human stage", () => {
 	])("offers only to approve or deny an escalation for %s", async (_name, access) => {
 		const { stage, asked } = human({ select: "Approve" });
 
-		await stage.review({ ...PLAIN, escalation: { reason: "needs it", access, alreadyOpen: false } }, []);
+		await stage.review({ ...PLAIN, escalation: { reason: "needs it", access } }, []);
 
 		expect(asked.choices).toEqual([["Approve", "Deny"]]);
 	});
@@ -168,21 +163,6 @@ describe("the human stage", () => {
 
 		expect(await stage.review(ESCALATED, [])).toEqual({ outcome: "deny", reason: "The user dismissed the question." });
 		expect(asked.input).toEqual([]);
-	});
-
-	it("approves an escalation for what the sandbox already gives without asking, with or without a screen", async () => {
-		const redundant = { ...ESCALATED, escalation: { ...ESCALATED.escalation!, alreadyOpen: true } };
-		const approved = {
-			outcome: "approve",
-			access: "sandbox",
-			reason: "the sandbox already gives what was asked",
-		};
-		const { stage, asked } = human({ select: "Deny" });
-		const [headless] = buildStages([{ id: "human", type: "human", onError: "deny", contextOnly: false }], undefined);
-
-		expect(await stage.review(redundant, [])).toEqual(approved);
-		expect(asked.select).toEqual([]);
-		expect(await headless!.review(redundant, [])).toEqual(approved);
 	});
 
 	it("passes when there is no screen to ask on", async () => {

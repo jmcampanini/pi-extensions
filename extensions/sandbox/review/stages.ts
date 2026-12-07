@@ -33,12 +33,8 @@ function reviewerFor(stage: StageSettings, prompter: Prompter | undefined): Stag
 					? { outcome: "approve", access: "sandbox", reason: "no escalation asked" }
 					: { outcome: "pass" };
 		case "human":
-			return (request, context) => {
-				if (request.escalation?.alreadyOpen === true) {
-					return { outcome: "approve", access: "sandbox", reason: "the sandbox already gives what was asked" };
-				}
-				return prompter === undefined ? { outcome: "pass" } : askHuman(prompter, request, context);
-			};
+			return (request, context) =>
+				prompter === undefined ? { outcome: "pass" } : askHuman(prompter, request, context);
 	}
 }
 

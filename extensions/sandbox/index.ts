@@ -472,7 +472,7 @@ function describePaths(access: Pick<SpecificAccess, "write" | "read">): string {
 function alreadyOpen(access: SpecificAccess, policy: SandboxPolicy): boolean {
 	return (
 		(!access.network || policy.network) &&
-		access.write.every((path) => modeAt(policy.paths, path) === "write") &&
+		access.write.every((path) => modeAt(policy.paths, path) === "write" && !isProtected(path, policy.readOnly)) &&
 		access.read.every((path) => modeAt(policy.paths, path) !== "deny")
 	);
 }
@@ -503,15 +503,16 @@ function shellOptions(pi: ExtensionAPI): { shellPath?: string; commandPrefix?: s
 }
 
 /**
- * The model's escalation as reviewers read it: what the model left out is filled in, every path is absolute, and
- * it says whether `byDefault`, the sandbox a command gets without asking, already gives all of it.
+ * The model's escalation as reviewers read it: what the model left out is filled in, and every path is absolute.
+ * An escalation that asks only for what `byDefault` gives, the sandbox a command gets without asking, is none at
+ * all, so the command is reviewed exactly as if the model had sent it without one.
  */
 function resolveEscalation(
 	escalation: NonNullable<Static<typeof parameters>["escalation"]>,
 	where: { cwd: string; home: string },
 	byDefault: SandboxPolicy,
-): Escalation {
-	if (escalation.access === "full") return { reason: escalation.reason, access: "full", alreadyOpen: false };
+): Escalation | null {
+	if (escalation.access === "full") return { reason: escalation.reason, access: "full" };
 
 	const absolute = (path: string): string => absolutePath(path, where);
 	const access = {
@@ -519,7 +520,7 @@ function resolveEscalation(
 		write: (escalation.access.write ?? []).map(absolute),
 		read: (escalation.access.read ?? []).map(absolute),
 	};
-	return { reason: escalation.reason, access, alreadyOpen: alreadyOpen(access, byDefault) };
+	return alreadyOpen(access, byDefault) ? null : { reason: escalation.reason, access };
 }
 
 /** Why opening `path` for writing could not do what it asks for, known before anyone is asked to approve it. */

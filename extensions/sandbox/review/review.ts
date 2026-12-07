@@ -4,8 +4,6 @@ import type { Access, SpecificAccess } from "../access.ts";
 export interface Escalation {
 	reason: string;
 	access: "full" | SpecificAccess;
-	/** Whether the sandbox gives all of `access` as it is, so that nobody needs to be asked for it. */
-	alreadyOpen: boolean;
 }
 
 /** One bash call waiting for a decision. Stages read it and never change it. */
