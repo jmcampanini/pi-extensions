@@ -7,3 +7,5 @@ T3 Code starts Pi in RPC mode with its own extension (`pi-t3-mcp-extension.ts`) 
 When the variable is absent, Pi was not started by T3 Code and nothing is changed.
 
 T3 Code still shows the mode the thread was given; only its effect on Pi is gone.
+
+To use it with the sandbox extension, see the sandbox's [T3 Code](../sandbox/README.md#t3-code) section.

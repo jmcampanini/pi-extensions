@@ -27,8 +27,10 @@ import {
 	resolvePolicy,
 	type SandboxPolicy,
 } from "./engine/policy.ts";
+import { launchedByT3Code, parentFlags } from "../shared/t3.ts";
 import {
 	connectModel,
+	fencedForT3Code,
 	modelProblem,
 	PROMPT_ENTRY,
 	promptMark,
@@ -130,6 +132,7 @@ const parameters = Type.Object({
 
 export default function sandboxExtension(pi: ExtensionAPI) {
 	const piBash = createBashToolDefinition(process.cwd());
+	const underT3Code = launchedByT3Code(process.env, parentFlags(process.argv.slice(2), process.cwd()));
 	let engine: Engine | { problem: string } | undefined;
 
 	// Pi loads its settings once for each time it loads this extension, so they are read once here as well. What
@@ -244,7 +247,8 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			const dismissedBy = signal === undefined ? {} : { signal };
 			const prompter: Prompter | undefined = ctx.hasUI
 				? {
-						select: (title, options) => ctx.ui.select(title, options, dismissedBy),
+						select: (title, options) =>
+							ctx.ui.select(underT3Code ? fencedForT3Code(title) : title, options, dismissedBy),
 						input: (title, placeholder) => ctx.ui.input(title, placeholder, dismissedBy),
 					}
 				: undefined;

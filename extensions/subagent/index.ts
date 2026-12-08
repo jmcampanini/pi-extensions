@@ -12,7 +12,7 @@ import {
 	ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent";
 import { canAcceptPrompt, createOutbox } from "./delivery.ts";
-import { launchedByT3Code, parentFlags } from "./environment.ts";
+import { launchedByT3Code, parentFlags } from "../shared/t3.ts";
 import { startChild } from "./launch.ts";
 import { SubagentRegistry } from "./registry.ts";
 import { completionPrefix } from "./result.ts";
@@ -37,6 +37,8 @@ Model: "model" accepts provider/id, an id, or a unique substring such as "opus",
 
 export default function subagentExtension(pi: ExtensionAPI) {
 	const flags = parentFlags(process.argv.slice(2), process.cwd());
+	// T3 records only the turns it starts, so a background report, which starts its own turn, never
+	// reaches the thread. Under T3, delegation belongs to its delegate_task tool.
 	if (launchedByT3Code(process.env, flags)) return;
 
 	const registry = new SubagentRegistry();
