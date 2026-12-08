@@ -9,8 +9,7 @@ import {
 	readFileSync,
 	statSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { dirname } from "node:path";
 import { isRecord, isStringArray, parseAccess } from "./access.ts";
 import { type PathMode, type PathRule, type PinnedPath, pinPath, replaceableLink } from "./engine/policy.ts";
 import type { Rule } from "./review/rules.ts";
@@ -53,10 +52,21 @@ export interface SandboxSettings {
 	network: boolean;
 	/** What a sandboxed command may do with each path the defaults and the user name. One rule to a path, each absolute. */
 	paths: PathRule[];
+	/** The same rules as they were written, for showing to the user. A default the user's own entry replaces is left out. */
+	entries: PathEntry[];
 	/** Every path these settings name, with the place it led to when they were read. */
 	pins: PinnedPath[];
 	/** The review pipeline, in order. */
 	stages: StageSettings[];
+}
+
+/** One `paths` entry as it was written. */
+export interface PathEntry {
+	spelling: string;
+	mode: PathMode;
+	builtIn: boolean;
+	/** Where the entry leads, or the variable it names that is not set, in which case the entry does nothing. */
+	target: { path: string } | { unset: string };
 }
 
 export const DEFAULT_STAGES: StageSettings[] = [
@@ -69,16 +79,27 @@ function defaultPaths(): Record<string, PathMode> {
 	return {
 		".": "write",
 		"/tmp": "write",
-		"~/.ssh": "deny",
-		"~/.aws": "deny",
-		"~/.gnupg": "deny",
-		[join(getAgentDir(), "auth.json")]: "deny",
-		"~/.config/gh/hosts.yml": "deny",
+		$TMPDIR: "write",
 	};
 }
 
+/** Pins a path as written, unless it names a variable that is not set. */
+type Pin = (path: string) => PinnedPath | { unset: string };
+
 /** Resolves a path the user wrote in the setting `at`, which must not lead through a link a command could replace. */
-type Written = (path: string, at: string) => string;
+type Written = (path: string, at: string) => PathEntry["target"];
+
+/** `path` with each `$NAME` and `${NAME}` replaced from `env`, or the first variable it names that is not set or is empty. */
+function expandVariables(path: string, env: NodeJS.ProcessEnv): PathEntry["target"] {
+	let unset: string | undefined;
+	const expanded = path.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (_, braced: string, bare: string) => {
+		const name = braced ?? bare;
+		const value = Object.hasOwn(env, name) ? env[name] : undefined;
+		if (!value) unset ??= name;
+		return value ?? "";
+	});
+	return unset === undefined ? { path: expanded } : { unset };
+}
 
 /**
  * Reads the `sandbox` key of Pi's merged settings. A missing field keeps its default. A field that is present
@@ -87,15 +108,20 @@ type Written = (path: string, at: string) => string;
 export function readSandboxSettings(
 	settings: Record<string, unknown>,
 	where: { cwd: string; home: string },
+	env: NodeJS.ProcessEnv = process.env,
 ): SandboxSettings {
 	const pins: PinnedPath[] = [];
-	const pin = (path: string): PinnedPath => {
-		const pinned = pinPath(path, where);
+	const pin: Pin = (path) => {
+		const expanded = expandVariables(path, env);
+		if ("unset" in expanded) return expanded;
+		const tildeFromValue = !path.startsWith("~") && expanded.path.startsWith("~");
+		const pinned = pinPath(tildeFromValue ? `./${expanded.path}` : expanded.path, where);
 		pins.push(pinned);
 		return pinned;
 	};
 	const written: Written = (path, at) => {
 		const pinned = pin(path);
+		if ("unset" in pinned) return pinned;
 		const link = replaceableLink(pinned.spelled);
 		if (link !== undefined) {
 			throw new Error(
@@ -104,7 +130,7 @@ export function readSandboxSettings(
 				}`,
 			);
 		}
-		return pinned.path;
+		return { path: pinned.path };
 	};
 
 	const section =
@@ -122,66 +148,70 @@ export function readSandboxSettings(
 	const duplicate = stages.find((stage, index) => stages.findIndex((other) => other.id === stage.id) !== index);
 	if (duplicate) throw new Error(`sandbox.stages has two stages with the id "${duplicate.id}"`);
 
+	const entries = readPaths(section.paths, pin, written);
+	const modes = new Map<string, PathMode>();
+	for (const { mode, target } of entries) if ("path" in target) modes.set(target.path, mode);
 	return {
 		network: optional(section.network, "sandbox.network", boolean) ?? false,
-		paths: readPaths(section.paths, pin, written),
+		paths: [...modes].map(([path, mode]) => ({ path, mode })),
+		entries,
 		pins,
 		stages,
 	};
 }
 
 /**
- * The default rules with the user's on top. Pi has already merged the project's `paths` into the global ones key
- * by key, so one path spelled two ways with different access can only be reported, never ordered. Nobody can
- * respell a default, so a default that leads through a replaceable link holds only once the user names the place
- * it leads to.
+ * The default entries, then the user's. Pi has already merged the project's `paths` into the global ones key by
+ * key, so one path spelled two ways with different access can only be reported, never ordered. Nobody can respell
+ * a default, so a default that leads through a replaceable link holds only once the user names the place it
+ * leads to.
  */
-function readPaths(raw: unknown, pin: (path: string) => PinnedPath, written: Written): PathRule[] {
+function readPaths(raw: unknown, pin: Pin, written: Written): PathEntry[] {
 	if (raw !== undefined && !isRecord(raw)) throw new Error("sandbox.paths must be an object");
-	const defaults = Object.entries(defaultPaths()).map(([spelling, mode]) => ({
-		spelling,
-		mode,
-		pinned: pin(spelling),
-	}));
-	const modes = new Map<string, PathMode>(defaults.map(({ pinned, mode }) => [pinned.path, mode]));
 
-	const spelled = new Map<string, string>();
+	const own: PathEntry[] = [];
+	const spelled = new Map<string, { spelling: string; mode: PathMode }>();
 	for (const [spelling, mode] of Object.entries(raw ?? {})) {
 		const at = `sandbox.paths[${JSON.stringify(spelling)}]`;
 		if (mode !== "write" && mode !== "read" && mode !== "deny") {
 			throw new Error(`${at} must be "write", "read", or "deny", and it is ${JSON.stringify(mode)}`);
 		}
-		const path = written(spelling, at);
+		const target = written(spelling, at);
+		own.push({ spelling, mode, builtIn: false, target });
+		if ("unset" in target) continue;
+		const { path } = target;
 		const other = spelled.get(path);
-		if (other !== undefined && modes.get(path) !== mode) {
+		if (other !== undefined && other.mode !== mode) {
 			throw new Error(
-				`sandbox.paths[${JSON.stringify(other)}] and ${at} are both ${path}, with different access; keep one`,
+				`sandbox.paths[${JSON.stringify(other.spelling)}] and ${at} are both ${path}, with different access; keep one`,
 			);
 		}
-		spelled.set(path, spelling);
-		modes.set(path, mode);
+		spelled.set(path, { spelling, mode });
 	}
 
-	for (const { spelling, pinned } of defaults) {
+	const defaults: PathEntry[] = [];
+	for (const [spelling, mode] of Object.entries(defaultPaths())) {
+		const pinned = pin(spelling);
+		if ("unset" in pinned) {
+			defaults.push({ spelling, mode, builtIn: true, target: pinned });
+			continue;
+		}
+		if (spelled.has(pinned.path)) continue;
 		const link = replaceableLink(pinned.spelled);
-		if (link === undefined || spelled.has(pinned.path)) continue;
-		const broken = replaceableLink(pinned.path);
-		if (broken !== undefined) {
+		if (link !== undefined) {
+			const broken = replaceableLink(pinned.path);
+			if (broken !== undefined) {
+				throw new Error(
+					`the built-in entry for ${spelling} leads through the link ${broken}, which points at nothing; repair the link or remove it`,
+				);
+			}
 			throw new Error(
-				`the built-in entry for ${spelling} leads through the link ${broken}, which points at nothing; repair the link or remove it`,
+				`the built-in entry for ${spelling} leads through the link ${link}, which a command could point somewhere else; add an entry for ${pinned.path} to sandbox.paths to say that this is the place it means`,
 			);
 		}
-		throw new Error(
-			`the built-in entry for ${spelling} leads through the link ${link}, which a command could point somewhere else; add an entry for ${pinned.path} to sandbox.paths to say that this is the place it means`,
-		);
+		defaults.push({ spelling, mode, builtIn: true, target: { path: pinned.path } });
 	}
-	return [...modes].map(([path, mode]) => ({ path, mode }));
-}
-
-/** The `paths` entries whose path does not exist, as the user spelled them. A misspelled path looks like this. */
-export function missingPaths(settings: Record<string, unknown>, where: { cwd: string; home: string }): string[] {
-	const paths = isRecord(settings.sandbox) && isRecord(settings.sandbox.paths) ? settings.sandbox.paths : {};
-	return Object.keys(paths).filter((spelling) => !existsSync(pinPath(spelling, where).path));
+	return [...defaults, ...own];
 }
 
 /**
@@ -310,11 +340,14 @@ function readRule(raw: unknown, at: string, written: Written): Rule {
 				throw new Error(`${at}.access must be "sandbox", "full", or an object with network, write, and read`);
 			}
 			if (typeof access === "string") return { words, outcome: "approve", access };
-			const pinned = (path: string): string => written(path, `${at}.access`);
+			const pinned = (path: string): string[] => {
+				const target = written(path, `${at}.access`);
+				return "path" in target ? [target.path] : [];
+			};
 			return {
 				words,
 				outcome: "approve",
-				access: { ...access, write: access.write.map(pinned), read: access.read.map(pinned) },
+				access: { ...access, write: access.write.flatMap(pinned), read: access.read.flatMap(pinned) },
 			};
 		}
 		case "deny": {

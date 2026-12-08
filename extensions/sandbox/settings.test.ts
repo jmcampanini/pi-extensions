@@ -2,35 +2,36 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { missingPaths, readSandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { readSandboxSettings, sandboxEnabled, settingsFileProblem } from "./settings.ts";
 
 describe("readSandboxSettings", () => {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "sandbox-settings-where-")));
 	const home = join(root, "home");
 	const cwd = join(root, "project");
-	const read = (settings: Record<string, unknown>) => readSandboxSettings(settings, { cwd, home });
+	const read = (settings: Record<string, unknown>, env: NodeJS.ProcessEnv = {}) =>
+		readSandboxSettings(settings, { cwd, home }, env);
 
-	const same = (path: string) => ({ spelled: path, path });
+	const builtIn = (spelling: string, target: { path: string } | { unset: string }) => ({
+		spelling,
+		mode: "write",
+		builtIn: true,
+		target,
+	});
 	const DEFAULTS = {
 		network: false,
 		paths: [
 			{ path: cwd, mode: "write" },
 			{ path: realpathSync("/tmp"), mode: "write" },
-			{ path: join(home, ".ssh"), mode: "deny" },
-			{ path: join(home, ".aws"), mode: "deny" },
-			{ path: join(home, ".gnupg"), mode: "deny" },
-			{ path: join(root, "agent/auth.json"), mode: "deny" },
-			{ path: join(home, ".config/gh/hosts.yml"), mode: "deny" },
+		],
+		entries: [
+			builtIn(".", { path: cwd }),
+			builtIn("/tmp", { path: realpathSync("/tmp") }),
+			builtIn("$TMPDIR", { unset: "TMPDIR" }),
 		],
 		pins: [
-			same(cwd),
+			{ spelled: cwd, path: cwd },
 			{ spelled: "/tmp", path: realpathSync("/tmp") },
-			same(join(home, ".ssh")),
-			same(join(home, ".aws")),
-			same(join(home, ".gnupg")),
-			same(join(root, "agent/auth.json")),
-			same(join(home, ".config/gh/hosts.yml")),
 		],
 		stages: [
 			{ id: "sandbox-by-default", type: "sandbox-by-default", onError: "deny", contextOnly: false },
@@ -39,7 +40,6 @@ describe("readSandboxSettings", () => {
 	};
 
 	beforeAll(() => {
-		vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent"));
 		mkdirSync(cwd);
 		mkdirSync(home);
 		mkdirSync(join(root, "elsewhere"));
@@ -47,11 +47,10 @@ describe("readSandboxSettings", () => {
 		symlinkSync(join(root, "elsewhere"), join(home, ".cache"));
 	});
 	afterAll(() => {
-		vi.unstubAllEnvs();
 		rmSync(root, { recursive: true });
 	});
 
-	it("returns the defaults when there is no sandbox section, with Pi's own keys among the hidden paths", () => {
+	it("returns the defaults when there is no sandbox section: the folder and the temp folders writable, and nothing hidden", () => {
 		expect(read({})).toEqual(DEFAULTS);
 	});
 
@@ -100,8 +99,7 @@ describe("readSandboxSettings", () => {
 				paths: {
 					"~/.npm": "write",
 					"../shared": "write",
-					[join(home, ".ssh")]: "read",
-					"/tmp": "read",
+					[realpathSync("/tmp")]: "read",
 					"~/.kube": "deny",
 					[join(home, ".kube")]: "deny",
 				},
@@ -110,15 +108,19 @@ describe("readSandboxSettings", () => {
 
 		expect(settings.paths).toEqual([
 			{ path: cwd, mode: "write" },
-			{ path: realpathSync("/tmp"), mode: "read" },
-			{ path: join(home, ".ssh"), mode: "read" },
-			{ path: join(home, ".aws"), mode: "deny" },
-			{ path: join(home, ".gnupg"), mode: "deny" },
-			{ path: join(root, "agent/auth.json"), mode: "deny" },
-			{ path: join(home, ".config/gh/hosts.yml"), mode: "deny" },
 			{ path: join(home, ".npm"), mode: "write" },
 			{ path: join(root, "shared"), mode: "write" },
+			{ path: realpathSync("/tmp"), mode: "read" },
 			{ path: join(home, ".kube"), mode: "deny" },
+		]);
+		expect(settings.entries.map((entry) => entry.spelling)).toEqual([
+			".",
+			"$TMPDIR",
+			"~/.npm",
+			"../shared",
+			realpathSync("/tmp"),
+			"~/.kube",
+			join(home, ".kube"),
 		]);
 	});
 
@@ -129,40 +131,104 @@ describe("readSandboxSettings", () => {
 		});
 	});
 
-	it("takes a built-in entry that leads through a replaceable link only once the user names the place it leads to", () => {
-		const linkedHome = join(root, "linked-home");
-		mkdirSync(join(root, "dotfiles/gnupg"), { recursive: true });
-		mkdirSync(linkedHome);
-		symlinkSync(join(root, "dotfiles/gnupg"), join(linkedHome, ".gnupg"));
-		const where = { cwd, home: linkedHome };
-
-		expect(() => readSandboxSettings({}, where)).toThrow(
-			`the built-in entry for ~/.gnupg leads through the link ${join(linkedHome, ".gnupg")}, which a command could point somewhere else; add an entry for ${join(root, "dotfiles/gnupg")} to sandbox.paths to say that this is the place it means`,
+	it("fills in the variables a path names, in a paths entry and in the paths a rule grants", () => {
+		const env = { TMPDIR: join(root, "temp"), XDG_CACHE_HOME: join(home, "caches"), NAME: "pip" };
+		const settings = read(
+			{
+				sandbox: {
+					paths: { "$XDG_CACHE_HOME/${NAME}": "write", "$5 bills": "read" },
+					stages: [
+						{
+							id: "mine",
+							type: "rules",
+							rules: [
+								{
+									words: ["pip"],
+									outcome: "approve",
+									access: { network: true, write: ["${XDG_CACHE_HOME}/wheels"], read: ["$XDG_CACHE_HOME"] },
+								},
+							],
+						},
+					],
+				},
+			},
+			env,
 		);
 
-		const vouched = readSandboxSettings({ sandbox: { paths: { [join(root, "dotfiles/gnupg")]: "deny" } } }, where);
-		expect(vouched.paths.filter((rule) => rule.path.includes("gnupg"))).toEqual([
-			{ path: join(root, "dotfiles/gnupg"), mode: "deny" },
+		expect(settings.paths).toEqual([
+			{ path: cwd, mode: "write" },
+			{ path: realpathSync("/tmp"), mode: "write" },
+			{ path: join(root, "temp"), mode: "write" },
+			{ path: join(home, "caches/pip"), mode: "write" },
+			{ path: join(cwd, "$5 bills"), mode: "read" },
 		]);
+		expect(settings.stages[0]).toMatchObject({
+			rules: [{ access: { write: [join(home, "caches/wheels")], read: [join(home, "caches")] } }],
+		});
+	});
+
+	it("gives nothing for a path that names a variable which is not set or is empty, and keeps the entry to show", () => {
+		const settings = read(
+			{
+				sandbox: {
+					paths: { "$XDG_CACHE_HOME/pip": "write", $EMPTY: "deny", $constructor: "read" },
+					stages: [
+						{
+							id: "mine",
+							type: "rules",
+							rules: [
+								{ words: ["pip"], outcome: "approve", access: { network: false, write: ["$NOWHERE"], read: [] } },
+							],
+						},
+					],
+				},
+			},
+			{ EMPTY: "" },
+		);
+
+		expect(settings.paths).toEqual(DEFAULTS.paths);
+		expect(settings.entries.slice(3)).toEqual([
+			{ spelling: "$XDG_CACHE_HOME/pip", mode: "write", builtIn: false, target: { unset: "XDG_CACHE_HOME" } },
+			{ spelling: "$EMPTY", mode: "deny", builtIn: false, target: { unset: "EMPTY" } },
+			{ spelling: "$constructor", mode: "read", builtIn: false, target: { unset: "constructor" } },
+		]);
+		expect(settings.stages[0]).toMatchObject({ rules: [{ access: { write: [], read: [] } }] });
+	});
+
+	it("takes a ~ that a variable's value starts with as a name, so that it never opens the home folder", () => {
+		expect(read({}, { TMPDIR: "~" }).paths.at(-1)).toEqual({ path: join(cwd, "~"), mode: "write" });
+		expect(read({ sandbox: { paths: { "~/$NAME": "deny" } } }, { NAME: "~" }).paths.at(-1)).toEqual({
+			path: join(home, "~"),
+			mode: "deny",
+		});
+	});
+
+	it("takes a built-in entry that leads through a replaceable link only once the user names the place it leads to", () => {
+		mkdirSync(join(root, "real-temp"));
+		symlinkSync(join(root, "real-temp"), join(home, "temp"));
+		const env = { TMPDIR: join(home, "temp") };
+
+		expect(() => read({}, env)).toThrow(
+			`the built-in entry for $TMPDIR leads through the link ${join(home, "temp")}, which a command could point somewhere else; add an entry for ${join(root, "real-temp")} to sandbox.paths to say that this is the place it means`,
+		);
+
+		const vouched = read({ sandbox: { paths: { [join(root, "real-temp")]: "write" } } }, env);
+		expect(vouched.paths.at(-1)).toEqual({ path: join(root, "real-temp"), mode: "write" });
 	});
 
 	it("asks for a built-in entry's link to be repaired when it points at nothing, since there is no place to name", () => {
-		const brokenHome = join(root, "broken-home");
-		mkdirSync(brokenHome);
-		symlinkSync(join(root, "nowhere"), join(brokenHome, ".aws"));
+		symlinkSync(join(root, "nowhere"), join(home, "broken-temp"));
 
-		expect(() => readSandboxSettings({}, { cwd, home: brokenHome })).toThrow(
-			`the built-in entry for ~/.aws leads through the link ${join(brokenHome, ".aws")}, which points at nothing; repair the link or remove it`,
+		expect(() => read({}, { TMPDIR: join(home, "broken-temp") })).toThrow(
+			`the built-in entry for $TMPDIR leads through the link ${join(home, "broken-temp")}, which points at nothing; repair the link or remove it`,
 		);
 
-		const chainedHome = join(root, "chained-home");
-		mkdirSync(join(root, "real-config/gh"), { recursive: true });
-		mkdirSync(chainedHome);
-		symlinkSync(join(root, "real-config"), join(chainedHome, ".config"));
-		symlinkSync(join(root, "nowhere"), join(root, "real-config/gh/hosts.yml"));
+		mkdirSync(join(root, "real-var"));
+		symlinkSync(join(root, "real-var"), join(home, "var"));
+		symlinkSync(join(root, "nowhere"), join(root, "real-var/temp"));
 
-		expect(() => readSandboxSettings({}, { cwd, home: chainedHome })).toThrow(
-			`the built-in entry for ~/.config/gh/hosts.yml leads through the link ${join(root, "real-config/gh/hosts.yml")}, which points at nothing; repair the link or remove it`,
+		expect(() => read({}, { TMPDIR: join(home, "var/temp") })).toThrow(
+			`the built-in entry for $TMPDIR leads through the link ${join(root, "real-var/temp")}, which points at nothing; repair the link or remove it`,
 		);
 	});
 
@@ -331,21 +397,6 @@ describe("readSandboxSettings", () => {
 		],
 	])("rejects %s", (_name, settings, message) => {
 		expect(() => read(settings)).toThrow(message);
-	});
-});
-
-describe("missingPaths", () => {
-	it("names the paths entries whose path does not exist, as they were spelled", () => {
-		const cwd = mkdtempSync(join(tmpdir(), "sandbox-settings-missing-"));
-		mkdirSync(join(cwd, "shared"));
-		const settings = { sandbox: { paths: { shared: "write", shraed: "write", "~/.kube": "deny", "/": "read" } } };
-
-		try {
-			expect(missingPaths(settings, { cwd, home: join(cwd, "home") })).toEqual(["shraed", "~/.kube"]);
-			expect(missingPaths({}, { cwd, home: cwd })).toEqual([]);
-		} finally {
-			rmSync(cwd, { recursive: true });
-		}
 	});
 });
 

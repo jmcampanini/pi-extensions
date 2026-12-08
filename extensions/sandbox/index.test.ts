@@ -198,6 +198,11 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 	};
 }
 
+/** The path rules /sandbox lists when the settings name none. Linux runners leave TMPDIR unset, and macOS sets it. */
+const BUILT_IN_PATHS = `\nPaths:\n  write  built in  .\n  write  built in  /tmp\n  write  built in  $TMPDIR${
+	process.env.TMPDIR ? "" : "  (not set)"
+}`;
+
 const RULES = (rules: unknown[]) => ({
 	sandbox: {
 		stages: [
@@ -290,7 +295,7 @@ describe("the sandbox switch", () => {
 			await test.command(" on ");
 
 			expect(test.notified).toEqual([
-				"info: The sandbox is on. /sandbox off switches it.",
+				`info: The sandbox is on. /sandbox off switches it.${BUILT_IN_PATHS}`,
 				"warning: /sandbox takes nothing, on, off, write <path>, read <path>, network, or network on|off, and the sandbox is on now.",
 				"info: The sandbox is already on.",
 			]);
@@ -332,7 +337,9 @@ describe("the sandbox switch", () => {
 			await test.command("");
 			await test.command("off");
 
-			expect(test.notified[0]).toContain("error: The sandbox is on. Nothing runs, because the sandbox cannot start.");
+			expect(test.notified[0]).toMatch(
+				/^error: The sandbox is on\. Nothing runs, because the sandbox cannot start\. Bubblewrap was not found\..*\nPaths:\n {2}write {2}built in {2}\.\n/,
+			);
 			expect((await test.bash({ command: "echo ran" })).text).toContain("ran");
 		},
 	);
@@ -565,7 +572,9 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 				}),
 			).rejects.toThrow(problem);
 
-			expect(test.notified).toEqual([`error: The sandbox is on. ${problem}`]);
+			expect(test.notified).toEqual([
+				`error: The sandbox is on. ${problem}${BUILT_IN_PATHS}\n  write  settings  ${path}`,
+			]);
 		},
 	);
 
@@ -612,7 +621,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 		expect(test.machineNotes).toEqual([
 			`info: ${HOST_PROC}`,
-			`info: The sandbox is on. /sandbox off switches it. ${HOST_PROC}`,
+			`info: The sandbox is on. /sandbox off switches it. ${HOST_PROC}${BUILT_IN_PATHS}`,
 		]);
 	});
 
@@ -633,7 +642,9 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		await test.command("");
 		await test.bash({ command: "true" });
 
-		expect(test.machineNotes).toEqual([`info: The sandbox is on. /sandbox off switches it. ${HOST_PROC}`]);
+		expect(test.machineNotes).toEqual([
+			`info: The sandbox is on. /sandbox off switches it. ${HOST_PROC}${BUILT_IN_PATHS}`,
+		]);
 	});
 
 	it.runIf(process.platform === "darwin")(
@@ -753,16 +764,21 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		);
 	});
 
-	it.runIf(process.platform === "darwin")(
-		"leaves the per-user temp folder closed when the settings hide the folder it is in",
+	it.runIf(process.env.TMPDIR)(
+		"lets a command write the temp folder $TMPDIR names, until the settings hide it",
 		async () => {
-			const temp = realpathSync(tmpdir());
-			const test = setup({ sandbox: { paths: { [join(temp, "..")]: "deny" } } });
+			const probes = mkdtempSync(join(realpathSync(tmpdir()), "sandbox-extension-temp-"));
+			dirs.push(probes);
+			const open = setup();
+			const closed = setup({ sandbox: { paths: { $TMPDIR: "deny" } } });
 
-			const result = await test.bash({ command: `echo x > ${quoted(join(temp, "sandbox-test-blocked"))}` });
+			const written = await open.bash({ command: `echo x > ${quoted(join(probes, "open"))}` });
+			const blocked = await closed.bash({ command: `echo x > ${quoted(join(probes, "blocked"))}` });
 
-			expect(result.isError).toBe(true);
-			expect(existsSync(join(temp, "sandbox-test-blocked"))).toBe(false);
+			expect(written.isError).toBe(false);
+			expect(existsSync(join(probes, "open"))).toBe(true);
+			expect(blocked.isError).toBe(true);
+			expect(existsSync(join(probes, "blocked"))).toBe(false);
 		},
 	);
 
@@ -1054,15 +1070,15 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		]);
 	});
 
-	it("puts every note of a session's start in one notice, since Pi's screen keeps only the last of several", () => {
-		const test = setup({ sandbox: { ...REVIEWED({ files: ["RULEZ.md"] }).sandbox, paths: { shraed: "write" } } }, {});
+	it("puts every note of a session's start in one notice, since Pi's screen keeps only the last of several, and none about a path that does not exist", () => {
+		const second = { id: "second", type: "model", model: "openai/codex-auto-review", files: ["NOTES.md"] };
+		const { stages } = REVIEWED({ files: ["RULEZ.md"] }).sandbox;
+		const test = setup({ sandbox: { stages: [...stages, second], paths: { shraed: "write" } } }, {});
 
 		test.start();
 
 		expect(test.notified).toEqual([
-			`info: The reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  RULEZ.md\nThese sandbox.paths entries name a path that does not exist, so check their spelling:\n  shraed${
-				process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
-			}`,
+			"info: The reviewer stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  RULEZ.md\nThe second stage reviews without these instruction files, because nothing has their name, so check their spelling:\n  NOTES.md",
 		]);
 	});
 
@@ -1158,8 +1174,8 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		);
 	});
 
-	it.runIf(process.platform === "darwin")(
-		"asks nobody about an escalation to write the per-user temp folder, which the sandbox already opens",
+	it.runIf(process.env.TMPDIR)(
+		"asks nobody about an escalation to write the temp folder $TMPDIR names, which the sandbox already opens",
 		async () => {
 			const test = setup({}, { select: "Deny" });
 			const temp = realpathSync(tmpdir());
@@ -1373,7 +1389,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 				`info: Sandboxed commands can already write ${outside}.`,
 				`info: Sandboxed commands can already read ${outside}/with space.`,
 				`warning: ${process.env.HOME}/.ssh/sandbox-test-not-there does not exist, so nothing was opened.`,
-				`info: The sandbox is on. /sandbox off switches it.\nThis session can also write:\n  ${outside}`,
+				`info: The sandbox is on. /sandbox off switches it.${BUILT_IN_PATHS}\n  write  session   ${outside}`,
 			]);
 		});
 
@@ -1408,14 +1424,20 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 			expect(test.notified).toEqual([
 				"info: The network is off by default for this session. The sandbox is off now, so this counts once it is on again.",
 				"warning: The network is on for this session. Every sandboxed command can reach it, and nothing asks first. /sandbox network off switches it back, and a restart, /reload, /new, or /resume returns it to what the settings say. The sandbox is off now, so this counts once it is on again.",
-				`info: The sandbox is off. /sandbox on switches it. This holds once it is on again.${held}`,
+				`info: The sandbox is off. /sandbox on switches it. This holds once it is on again. The network is on for this session.${BUILT_IN_PATHS}\n  write  session   ${outside}`,
 				`info: The sandbox is on.${held}`,
 			]);
 			expect(test.statuses.at(-1)).toBe("sandbox network on");
 		});
 
-		it("shows a network the settings switch on, in the footer and in the state, and names paths entries that do not exist", async () => {
-			const test = setup({ sandbox: { network: true, paths: { shraed: "write" } } }, {});
+		it("shows a network the settings switch on, in the footer and in the state, and marks the paths entries that do nothing here", async () => {
+			const test = setup(
+				{ sandbox: { network: true, paths: { shraed: "write", "$SANDBOX_TEST_UNSET/keys": "deny", "/": "read" } } },
+				{},
+			);
+			const listed = `${BUILT_IN_PATHS}\n  write  settings  shraed  (${
+				process.platform === "linux" ? "missing, in force once it exists" : "missing"
+			})\n  deny   settings  $SANDBOX_TEST_UNSET/keys  (not set)\n  read   settings  /`;
 
 			test.start();
 			await test.command("");
@@ -1425,11 +1447,8 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 
 			expect(test.statuses).toEqual(["sandbox network on", "sandbox off"]);
 			expect(test.notified.filter((message) => !message.startsWith("warning: The sandbox is off."))).toEqual([
-				`info: These sandbox.paths entries name a path that does not exist, so check their spelling:\n  shraed${
-					process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
-				}`,
-				"info: The sandbox is on. /sandbox off switches it. The network is on, as the settings say.",
-				"info: The sandbox is off. /sandbox on switches it. This holds once it is on again. The network is on, as the settings say.",
+				`info: The sandbox is on. /sandbox off switches it. The network is on, as the settings say.${listed}`,
+				`info: The sandbox is off. /sandbox on switches it. This holds once it is on again. The network is on, as the settings say.${listed}`,
 				"info: The network is on for sandboxed commands. /sandbox network off switches it for this session. The sandbox is off now, so bash commands reach the network whatever this says.",
 			]);
 		});
@@ -1521,7 +1540,7 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 				"warning: /sandbox network takes on or off, and the network is on now.",
 				"info: The network is already on for sandboxed commands.",
 				"info: The network is off by default for this session. A command can still reach it through an approval rule or an approved escalation.",
-				"info: The sandbox is on. /sandbox off switches it. The network is off for this session.",
+				`info: The sandbox is on. /sandbox off switches it. The network is off for this session.${BUILT_IN_PATHS}`,
 			]);
 		});
 	});
