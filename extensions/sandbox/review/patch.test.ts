@@ -43,4 +43,14 @@ describe("a file change as a patch", () => {
 	it("is shown to a person as one replacement where a write deletes a file to add it again", () => {
 		expect(patchBody(writePatch("/repo/old.txt", "one\n", true))).toBe("*** Replace File: /repo/old.txt\n+one");
 	});
+
+	it("tells a person that a file written with no content will be empty, where nothing would be under its name", () => {
+		expect(patchBody(writePatch("/repo/new.txt", "", false))).toBe(
+			"*** Add File: /repo/new.txt\n(the file will be empty)",
+		);
+		expect(patchBody(writePatch("/repo/old.txt", "", true))).toBe(
+			"*** Replace File: /repo/old.txt\n(the file will be empty)",
+		);
+		expect(patchBody(writePatch("/repo/old.txt", "\n", true))).toBe("*** Replace File: /repo/old.txt\n+");
+	});
 });

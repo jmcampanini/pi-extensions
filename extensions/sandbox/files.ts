@@ -147,9 +147,10 @@ function progressOn<Details>(
 
 /**
  * Throws, for the model to read, when the settings hide `path` as it is spelled or the place it leads to now.
- * This is what gives a hidden path its message, with what opens it. The message is the same whether or not
- * the path exists, so it tells nothing of what a hidden folder holds. What this check misses the sandbox still
- * refuses, in the kernel's words.
+ * This is what gives a hidden path its message, with what changes that. One approved escalation opens the path
+ * for its own command only, so the message says what opens it for the tool as well. The message is the same
+ * whether or not the path exists, so it tells nothing of what a hidden folder holds. What this check misses the
+ * sandbox still refuses, in the kernel's words.
  */
 function refuseHidden(path: string, tool: "read" | "write" | "edit", { where, bySettings }: Ready): void {
 	for (const place of [path, absolutePath(path, where)]) {
@@ -157,7 +158,7 @@ function refuseHidden(path: string, tool: "read" | "write" | "edit", { where, by
 		const hidden = `${place} is hidden by the user's sandbox settings, so ${tool} cannot ${tool === "read" ? "open" : "change"} it.`;
 		if (tool === "read") {
 			throw new Error(
-				`${hidden} Only a bash command with a read escalation, or the user typing /sandbox read, opens a hidden path.`,
+				`${hidden} A bash command with a read escalation can read it. The read tool opens it only after the user keeps that escalation's path for the session, or types /sandbox read.`,
 			);
 		}
 		if (isProtected(place, bySettings.readOnly)) {
@@ -166,7 +167,7 @@ function refuseHidden(path: string, tool: "read" | "write" | "edit", { where, by
 			);
 		}
 		throw new Error(
-			`${hidden} Only a bash command with a write escalation, or the user typing /sandbox write, opens a hidden path for changes. Either one names the file, or the nearest folder that exists when the file is still to be made.`,
+			`${hidden} A bash command with a write escalation can change it. The ${tool} tool changes it only after the user keeps that escalation's path for the session, or types /sandbox write. The path to name is the file, or the nearest folder that exists when the file is still to be made.`,
 		);
 	}
 }
@@ -177,7 +178,7 @@ function refuseNoFile(file: string, tool: "write" | "edit"): void {
 	if (stats?.isDirectory()) throw new Error(`${file} is a folder, and ${tool} changes files only.`);
 	// An edit reads what it changes to its end, which a pipe or a device may never reach, or gives only once.
 	if (tool === "edit" && stats !== undefined && !stats.isFile()) {
-		throw new Error(`${file} is not a regular file, and edit changes files only.`);
+		throw new Error(`${file} is not a regular file, and edit changes regular files only.`);
 	}
 }
 
@@ -246,12 +247,20 @@ function changeOperations(
 			throw refusal;
 		}));
 
+	/** What the file holds now, or nothing when it is gone. */
+	const readNow = (file: string): Promise<Buffer | undefined> =>
+		inSandbox("read", file, unescalated()).catch((error: unknown) => {
+			if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+			throw error;
+		});
+
 	/** The sandbox the file may be written in, with the review that takes when the sandbox does not give it. */
 	const policyToWrite = async (file: string, read?: Buffer): Promise<SandboxPolicy> => {
-		const opened = existsSync(file) ? file : openedToCreate(file);
+		// Asked for at each launch, since a file that was there before a review can be gone after it.
+		const opened = (): string => (existsSync(file) ? file : openedToCreate(file));
 		const keptReadOnly = isProtected(file, bySettings.readOnly);
 		if (!keptReadOnly && modeAt(bySettings.paths, file) === "write") {
-			return host.policyWith(settings, withWrite("sandbox", opened), where);
+			return host.policyWith(settings, withWrite("sandbox", opened()), where);
 		}
 
 		const approved = await host.approve(
@@ -269,14 +278,13 @@ function changeOperations(
 		);
 		note = approved.note;
 		// An edit was worked out from the file as it read before the review, which can take a person a while.
-		if (read !== undefined && !(await inSandbox("read", file, unescalated())).equals(read)) {
-			throw new Error(
-				`${file} changed while the change to it was reviewed, so nothing was written. Read it and send the edit again.`,
-			);
+		if (read !== undefined && !(await readNow(file))?.equals(read)) {
+			const changed = `${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.`;
+			throw new Error(note === undefined ? changed : `${changed}\n\n${note}`);
 		}
 		// A change approved to run with no sandbox still runs in one, opened no further than the file's protection.
-		if (approved.access === "full") return withoutProtection(unescalated(), file, opened);
-		return host.policyWith(settings, withWrite(approved.access, opened), where);
+		if (approved.access === "full") return withoutProtection(unescalated(), file, opened());
+		return host.policyWith(settings, withWrite(approved.access, opened()), where);
 	};
 
 	let read: Buffer | undefined;

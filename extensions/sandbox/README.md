@@ -32,7 +32,7 @@ When the sandbox blocks a command, the model can send it again with an `escalati
 
 - `read` opens any file a sandboxed command can read.
 - `write` and `edit` change a file in a writable path without asking anyone.
-- A `write` or `edit` anywhere else is reviewed first, for that one file. With the default stages you see the change and approve or deny it. An `edit` is matched against the file before the review, so nobody is asked about one that cannot be made. If the file changes while the edit is reviewed, nothing is written, and the model is told to read the file and send the edit again.
+- A `write` or `edit` anywhere else is reviewed first, for that one file. With the default stages you see the change and approve or deny it. An `edit` is matched against the file before the review, so nobody is asked about one that cannot be made. If the file changes or goes while the edit is reviewed, nothing is written, and the model is told to read the file and send the edit again.
 
 ```text
 Let edit change this file with the sandbox plus write /home/me/app/vendor/retry.js?
@@ -51,7 +51,7 @@ Approving opens that file for that call. Keeping it leaves the file open for wri
 
 A change to the project's `.pi` folder or to git's `hooks` or `config` asks to run with no sandbox, as a command that writes there must. Once approved, the change is still made inside the sandbox, with that one protection lifted for the call.
 
-A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. To read one, type `/sandbox read <path>`, or have the model read it with a `bash` command and a `read` escalation. To change one, type `/sandbox write <path>`, or have the model change it with a `bash` command and a `write` escalation. Either one names the file, or the nearest folder that exists when the file is still to be made.
+A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. To read one, type `/sandbox read <path>`, or have the model read it with a `bash` command and a `read` escalation. To change one, type `/sandbox write <path>`, or have the model change it with a `bash` command and a `write` escalation. Either one names the file, or the nearest folder that exists when the file is still to be made. An escalation you approve once opens the path for that command only. The three tools open it after a `/sandbox` command, or once you keep an escalation's path for the session.
 
 Each tool acts on the file its path leads to inside the sandbox. A link that the sandbox cannot follow, such as one inside a hidden folder, leads nowhere for these tools either.
 
@@ -214,15 +214,15 @@ On macOS a missing path is marked `(missing)`.
 
 ## T3 Code
 
-The sandbox works in a Pi thread of [T3 Code](https://t3.gg/code). Before you use it there, run the thread in Full access or install the [t3-full-access](../t3-full-access/README.md) extension. Otherwise every `bash` call goes through T3 Code's own approval before the sandbox sees it.
+The sandbox works in a Pi thread of [T3 Code](https://t3.gg/code). Before you use it there, run the thread in Full access or install the [t3-full-access](../t3-full-access/README.md) extension. Otherwise a call that can change something, such as every `bash` call, goes through T3 Code's own approval before the sandbox sees it.
 
-- When the human stage asks about an escalation, T3 Code shows the question in one block, with paths and characters such as `*` exactly as the sandbox wrote them, and the choices `Approve`, `Approve, and keep the paths for this session`, and `Deny`. The second approval appears only when the escalation names paths.
+- When the human stage asks about an escalation or a file change, T3 Code shows the question in one block, with paths and characters such as `*` exactly as the sandbox wrote them, and the choices `Approve`, `Approve, and keep the paths for this session`, and `Deny`. The second approval appears only when there are paths to keep.
 - The question cuts a long command or reason short and says how much it left out.
 - When you deny, a second question asks for an optional note to the model.
 - T3 Code also lets you type your own answer to the first question. An answer that matches a choice exactly counts as that choice. The sandbox counts any other typed answer as a denial and asks for the note.
 - The `/sandbox` commands work from a T3 Code thread.
 - T3 Code stops Pi once a thread has been idle for a couple of minutes and starts it again with your next message. That restart returns the sandbox to what the settings say, so the paths you kept for the session and whatever a `/sandbox` command changed are gone. In a thread that another agent started, Pi restarts for every message.
-- Under Full access T3 Code asks about no tool, so Pi's `read`, `write`, `edit`, and other tools run unguarded.
+- Under Full access T3 Code asks about no tool, so Pi's `grep`, `find`, `ls`, and every other tool outside the sandbox run unguarded.
 
 
 ## Limits

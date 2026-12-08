@@ -2,6 +2,7 @@ const BEGIN = "*** Begin Patch";
 const END = "*** End Patch";
 const DELETE = "*** Delete File: ";
 const ADD = "*** Add File: ";
+const EMPTY = "(the file will be empty)";
 
 /** The edit tool's replacements in `path`, as a patch in the format of Codex's apply_patch: one hunk to a replacement. */
 export function editPatch(path: string, edits: readonly { oldText: string; newText: string }[]): string {
@@ -22,13 +23,13 @@ export function writePatch(path: string, content: string, replaces: boolean): st
 /**
  * A patch as a person is shown it: without the two lines that only open and close it, and with a file that is
  * deleted to be added again named once, as replaced. Read alone, the first of those two lines says the file goes.
+ * A file written with no content has nothing under its name, which reads as a question cut short, so it says so.
  */
 export function patchBody(patch: string): string {
-	const [first = "", second = "", ...rest] = patch.split("\n").slice(1, -1);
-	const replaced = first.startsWith(DELETE) && second === ADD + first.slice(DELETE.length);
-	return (replaced ? [`*** Replace File: ${first.slice(DELETE.length)}`, ...rest] : [first, second, ...rest]).join(
-		"\n",
-	);
+	const [first = "", ...rest] = patch.split("\n").slice(1, -1);
+	const replaced = first.startsWith(DELETE) && rest[0] === ADD + first.slice(DELETE.length);
+	const lines = replaced ? [`*** Replace File: ${first.slice(DELETE.length)}`, ...rest.slice(1)] : [first, ...rest];
+	return (lines.length === 1 ? [...lines, EMPTY] : lines).join("\n");
 }
 
 /** Each line of `text` behind `mark`. `endsWhole` leaves out the empty line a closing line break would show as. */

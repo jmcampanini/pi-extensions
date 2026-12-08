@@ -1606,8 +1606,8 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	const hidden = (path: string, tool: string): string =>
 		tool === "read"
-			? `${path} is hidden by the user's sandbox settings, so read cannot open it. Only a bash command with a read escalation, or the user typing /sandbox read, opens a hidden path.`
-			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. Only a bash command with a write escalation, or the user typing /sandbox write, opens a hidden path for changes. Either one names the file, or the nearest folder that exists when the file is still to be made.`;
+			? `${path} is hidden by the user's sandbox settings, so read cannot open it. A bash command with a read escalation can read it. The read tool opens it only after the user keeps that escalation's path for the session, or types /sandbox read.`
+			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. A bash command with a write escalation can change it. The ${tool} tool changes it only after the user keeps that escalation's path for the session, or types /sandbox write. The path to name is the file, or the nearest folder that exists when the file is still to be made.`;
 
 	it("reads, writes, and edits in the project as Pi's own tools do, and asks nobody", async () => {
 		const test = setup({}, {});
@@ -1980,7 +1980,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		const test = setup({}, { select: "Approve" });
 
 		await expect(test.file("edit", { path: pipe, edits: [{ oldText: "a", newText: "b" }] })).rejects.toThrow(
-			`${pipe} is not a regular file, and edit changes files only.`,
+			`${pipe} is not a regular file, and edit changes regular files only.`,
 		);
 
 		expect(test.asked).toEqual([]);
@@ -2025,17 +2025,52 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		expect(readFileSync(file, "utf8")).toBe("old\n");
 	});
 
-	it("writes nothing when the file changed while the user was asked about an edit of it", async () => {
+	it.each([
+		["changed", (file: string) => writeFileSync(file, "old line\nadded meanwhile\n"), "old line\nadded meanwhile\n"],
+		["was deleted", (file: string) => rmSync(file), undefined],
+	])("writes nothing when the file %s while the user was asked about an edit of it", async (_, meanwhile, left) => {
 		const outside = outsideFolder();
 		const file = join(outside, "notes.txt");
 		writeFileSync(file, "old line\n");
-		const test = setup({}, { select: "Approve", whenAsked: () => writeFileSync(file, "old line\nadded meanwhile\n") });
+		const test = setup({}, { select: "Approve", whenAsked: () => meanwhile(file) });
 
-		await expect(test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })).rejects.toThrow(
-			`${file} changed while the change to it was reviewed, so nothing was written. Read it and send the edit again.`,
+		await expect(test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })).rejects.toHaveProperty(
+			"message",
+			`${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.`,
 		);
 
-		expect(readFileSync(file, "utf8")).toBe("old line\nadded meanwhile\n");
+		expect(existsSync(file) ? readFileSync(file, "utf8") : undefined).toBe(left);
+	});
+
+	it("tells the model that the file is kept open when an edit the user kept it for found the file changed", async () => {
+		const outside = outsideFolder();
+		const file = join(outside, "notes.txt");
+		writeFileSync(file, "old line\n");
+		const test = setup(
+			{},
+			{ select: "Approve, and keep the paths for this session", whenAsked: () => writeFileSync(file, "other\n") },
+		);
+
+		await expect(test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })).rejects.toHaveProperty(
+			"message",
+			`${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.\n\nThe user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:\n  ${file}`,
+		);
+		test.asked.length = 0;
+		await test.file("edit", { path: file, edits: [{ oldText: "other", newText: "new" }] });
+
+		expect(test.asked).toEqual([]);
+		expect(readFileSync(file, "utf8")).toBe("new\n");
+	});
+
+	it("writes an approved file that was deleted while the user was asked about replacing it", async () => {
+		const outside = outsideFolder();
+		const file = join(outside, "notes.txt");
+		writeFileSync(file, "old\n");
+		const test = setup({}, { select: "Approve", whenAsked: () => rmSync(file) });
+
+		await test.file("write", { path: file, content: "new\n" });
+
+		expect(readFileSync(file, "utf8")).toBe("new\n");
 	});
 
 	it("gives the model a denial of an edit as it gives one of a write, with nothing put before it", async () => {
