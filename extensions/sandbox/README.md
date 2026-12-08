@@ -212,6 +212,19 @@ Paths:
 On macOS a missing path is marked `(missing)`.
 
 
+## T3 Code
+
+The sandbox works in a Pi thread of [T3 Code](https://t3.gg/code). Before you use it there, run the thread in Full access or install the [t3-full-access](../t3-full-access/README.md) extension. Otherwise every `bash` call goes through T3 Code's own approval before the sandbox sees it.
+
+- When the human stage asks about an escalation, T3 Code shows the question in one block, with paths and characters such as `*` exactly as the sandbox wrote them, and the choices `Approve`, `Approve, and keep the paths for this session`, and `Deny`. The second approval appears only when the escalation names paths.
+- The question cuts a long command or reason short and says how much it left out.
+- When you deny, a second question asks for an optional note to the model.
+- T3 Code also lets you type your own answer to the first question. An answer that matches a choice exactly counts as that choice. The sandbox counts any other typed answer as a denial and asks for the note.
+- The `/sandbox` commands work from a T3 Code thread.
+- T3 Code stops Pi once a thread has been idle for a couple of minutes and starts it again with your next message. That restart returns the sandbox to what the settings say, so the paths you kept for the session and whatever a `/sandbox` command changed are gone. In a thread that another agent started, Pi restarts for every message.
+- Under Full access T3 Code asks about no tool, so Pi's `read`, `write`, `edit`, and other tools run unguarded.
+
+
 ## Limits
 
 - Pi's `grep`, `find`, and `ls` tools run outside the sandbox. They are off unless you turn them on, and with them on the model can list and search hidden paths.

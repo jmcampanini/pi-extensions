@@ -6,7 +6,8 @@ import { type CredentialStore, type Model, StringEnum } from "@earendil-works/pi
 import type { AgentToolResult, AgentToolUpdateCallback, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { ChildContext, ChildMode, ChildSummary, Worktree } from "./child.ts";
-import { type ChildTrustInput, childToolNames, type ParentFlags, resolveChildTrust } from "./environment.ts";
+import type { ParentFlags } from "../shared/t3.ts";
+import { type ChildTrustInput, childToolNames, resolveChildTrust } from "./environment.ts";
 import type { ChildHandle, StartChildInput } from "./launch.ts";
 import { describeModel, formatModelMatchError, matchModel } from "./models.ts";
 import { type ChildRecord, newChildId, type SubagentRegistry, summarize } from "./registry.ts";

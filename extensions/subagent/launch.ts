@@ -18,7 +18,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { ChildStatus } from "./child.ts";
-import type { ParentFlags } from "./environment.ts";
+import type { ParentFlags } from "../shared/t3.ts";
 import { type ForkInput, forkSessionManager } from "./fork.ts";
 
 export interface ChildOutcome {

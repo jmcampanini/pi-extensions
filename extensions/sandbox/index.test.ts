@@ -78,6 +78,7 @@ function setup(settings: Record<string, unknown> = {}, human?: Answers) {
 function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: Answers) {
 	const decisions: Decision[] = [];
 	const asked: string[] = [];
+	const askedWhy: string[] = [];
 	const notified: string[] = [];
 	const machineNotes: string[] = [];
 	const trust = { project: true };
@@ -133,7 +134,10 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 				human?.whenAsked?.();
 				return human?.select;
 			},
-			input: async () => human?.input,
+			input: async (title: string) => {
+				askedWhy.push(title);
+				return human?.input;
+			},
 			setStatus: (_key: string, text: string | undefined) => {
 				statuses.push(text);
 			},
@@ -160,6 +164,7 @@ function setupIn(cwd: string, settings: Record<string, unknown> = {}, human?: An
 		cwd,
 		decisions,
 		asked,
+		askedWhy,
 		notified,
 		machineNotes,
 		trust,
@@ -1152,6 +1157,35 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 		expect(test.asked).toEqual([
 			`Run this command with the sandbox plus write ${test.cwd}/vendor?\n\necho hi\n\nReason: patch`,
 		]);
+	});
+
+	it("asks in one fenced block when T3 Code launched Pi, which shows a question as Markdown, and asks why as it is", async () => {
+		const bridge = "/home/x/.t3/caches/pi-t3-mcp-extension.ts";
+		const argv = process.argv;
+		const answers = { select: "Deny", input: "No." };
+		const escalation = { reason: "see *why*", access: { network: true } };
+
+		vi.stubEnv("T3_PI_MCP_EXTENSION_PATH", bridge);
+		process.argv = [...argv.slice(0, 2), "--mode", "rpc", "--extension", bridge];
+		let underT3: ReturnType<typeof setup>;
+		try {
+			underT3 = setup({}, answers);
+		} finally {
+			process.argv = argv;
+		}
+		const plain = setup({}, answers);
+		vi.stubEnv("T3_PI_MCP_EXTENSION_PATH", undefined);
+
+		for (const test of [underT3, plain]) {
+			await expect(test.bash({ command: "echo `date`", escalation })).rejects.toThrow("Denied by human. No.");
+		}
+		expect(underT3.asked).toEqual([
+			"```text\nRun this command with the sandbox plus network?\n\necho `date`\n\nReason: see *why*\n```",
+		]);
+		expect(plain.asked).toEqual([
+			"Run this command with the sandbox plus network?\n\necho `date`\n\nReason: see *why*",
+		]);
+		expect(underT3.askedWhy).toEqual(["Tell the model why (optional)"]);
 	});
 
 	it("asks nobody about an escalation for what the sandbox already gives", async () => {
