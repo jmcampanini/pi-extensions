@@ -9,6 +9,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -1572,7 +1573,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	const hidden = (path: string, tool: string): string =>
 		tool === "read"
 			? `${path} is hidden by the user's sandbox settings, so read cannot open it. Only a bash command with a read escalation, or the user typing /sandbox read, opens a hidden path.`
-			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. Only a bash command with a write escalation that names it, or the user typing /sandbox write, opens a hidden path for changes.`;
+			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. Only a bash command with a write escalation, or the user typing /sandbox write, opens a hidden path for changes. Either one names the file, or the nearest folder that exists when the file is still to be made.`;
 
 	it("reads, writes, and edits in the project as Pi's own tools do, and asks nobody", async () => {
 		const test = setup({}, {});
@@ -1929,9 +1930,50 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		await expect(test.file("write", { path: "src", content: "x\n" })).rejects.toThrow(
 			`${join(test.cwd, "src")} is a folder, and write changes files only.`,
 		);
+		await expect(test.file("edit", { path: "src", edits: [{ oldText: "a", newText: "b" }] })).rejects.toHaveProperty(
+			"message",
+			`${join(test.cwd, "src")} is a folder, and edit changes files only.`,
+		);
 
 		expect(test.asked).toEqual([]);
 		expect(test.grants).toEqual([]);
+	});
+
+	it("reads nothing from a pipe to edit it, which would take what was meant for another reader", async () => {
+		const outside = outsideFolder();
+		const pipe = join(outside, "pipe");
+		execFileSync("mkfifo", [pipe]);
+		const test = setup({}, { select: "Approve" });
+
+		await expect(test.file("edit", { path: pipe, edits: [{ oldText: "a", newText: "b" }] })).rejects.toThrow(
+			`${pipe} is not a regular file, and edit changes files only.`,
+		);
+
+		expect(test.asked).toEqual([]);
+	});
+
+	it("says that only no sandbox changes a hidden path the sandbox also keeps read-only whatever is granted", async () => {
+		const test = setup({ sandbox: { paths: { ".git/config": "deny" } } }, {});
+		const config = join(test.cwd, ".git/config");
+		mkdirSync(join(test.cwd, ".git"));
+		writeFileSync(config, "[core]\n");
+
+		await expect(test.file("write", { path: ".git/config", content: "x\n" })).rejects.toThrow(
+			`${config} is hidden by the user's sandbox settings, so write cannot change it. The sandbox also keeps it read-only whatever is granted, so only a bash command with "full" access changes it.`,
+		);
+	});
+
+	it("refuses a change in a hidden folder in the same words whether or not the file is there", async () => {
+		const test = setup({ sandbox: { paths: { secret: "deny" } } }, {});
+		mkdirSync(join(test.cwd, "secret"));
+		writeFileSync(join(test.cwd, "secret/key"), "s3cret\n");
+
+		for (const name of ["secret/key", "secret/absent", "secret/absent/deeper.txt"]) {
+			await expect(test.file("write", { path: name, content: "x\n" })).rejects.toHaveProperty(
+				"message",
+				hidden(join(test.cwd, name), "write"),
+			);
+		}
 	});
 
 	it("asks nobody about an edit that cannot be made, so nothing is approved or kept for it", async () => {

@@ -32,7 +32,7 @@ When the sandbox blocks a command, the model can send it again with an `escalati
 
 - `read` opens any file a sandboxed command can read.
 - `write` and `edit` change a file in a writable path without asking anyone.
-- A `write` or `edit` anywhere else is reviewed first, for that one file. With the default stages you see the change and approve or deny it. An `edit` is matched against the file before the review, so nobody is asked about one that cannot be made.
+- A `write` or `edit` anywhere else is reviewed first, for that one file. With the default stages you see the change and approve or deny it. An `edit` is matched against the file before the review, so nobody is asked about one that cannot be made. If the file changes while the edit is reviewed, nothing is written, and the model is told to read the file and send the edit again.
 
 ```text
 Let edit change this file with the sandbox plus write /home/me/app/vendor/retry.js?
@@ -51,7 +51,7 @@ Approving opens that file for that call. Keeping it leaves the file open for wri
 
 A change to the project's `.pi` folder or to git's `hooks` or `config` asks to run with no sandbox, as a command that writes there must. Once approved, the change is still made inside the sandbox, with that one protection lifted for the call.
 
-A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. To read one, type `/sandbox read <path>`, or have the model read it with a `bash` command and a `read` escalation. To change one, type `/sandbox write <path>`, or have the model change it with a `bash` command and a `write` escalation that names it.
+A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. To read one, type `/sandbox read <path>`, or have the model read it with a `bash` command and a `read` escalation. To change one, type `/sandbox write <path>`, or have the model change it with a `bash` command and a `write` escalation. Either one names the file, or the nearest folder that exists when the file is still to be made.
 
 Each tool acts on the file its path leads to inside the sandbox. A link that the sandbox cannot follow, such as one inside a hidden folder, leads nowhere for these tools either.
 
@@ -217,6 +217,7 @@ On macOS a missing path is marked `(missing)`.
 - Pi's `grep`, `find`, and `ls` tools run outside the sandbox. They are off unless you turn them on, and with them on the model can list and search hidden paths.
 - Each file operation of `read`, `write`, and `edit` starts a short-lived process, so these tools answer a few tens of milliseconds later than Pi's own.
 - On Linux, when an approved file does not exist yet, the sandbox for that one call opens the nearest existing folder above it. The tool makes only that file and the folders on the way to it.
+- `edit` changes regular files only, since it reads what it changes to the end. A named pipe or a device is refused.
 - A change too large for a model stage to read whole fails that stage, as an oversized command does.
 - Every command inherits Pi's environment, so a secret held in a variable stays readable.
 - A reviewer can approve an escalation that reads a hidden path. That holds for you, for a model stage, and for an approve rule with `read` access.

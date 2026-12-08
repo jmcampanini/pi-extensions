@@ -147,16 +147,37 @@ function progressOn<Details>(
 
 /**
  * Throws, for the model to read, when the settings hide `path` as it is spelled or the place it leads to now.
- * This is what gives a hidden path its message. What it misses the sandbox still refuses, in the kernel's words.
+ * This is what gives a hidden path its message, with what opens it. The message is the same whether or not
+ * the path exists, so it tells nothing of what a hidden folder holds. What this check misses the sandbox still
+ * refuses, in the kernel's words.
  */
 function refuseHidden(path: string, tool: "read" | "write" | "edit", { where, bySettings }: Ready): void {
 	for (const place of [path, absolutePath(path, where)]) {
 		if (modeAt(bySettings.paths, place) !== "deny") continue;
+		const hidden = `${place} is hidden by the user's sandbox settings, so ${tool} cannot ${tool === "read" ? "open" : "change"} it.`;
+		if (tool === "read") {
+			throw new Error(
+				`${hidden} Only a bash command with a read escalation, or the user typing /sandbox read, opens a hidden path.`,
+			);
+		}
+		if (isProtected(place, bySettings.readOnly)) {
+			throw new Error(
+				`${hidden} The sandbox also keeps it read-only whatever is granted, so only a bash command with "full" access changes it.`,
+			);
+		}
 		throw new Error(
-			tool === "read"
-				? `${place} is hidden by the user's sandbox settings, so read cannot open it. Only a bash command with a read escalation, or the user typing /sandbox read, opens a hidden path.`
-				: `${place} is hidden by the user's sandbox settings, so ${tool} cannot change it. Only a bash command with a write escalation that names it, or the user typing /sandbox write, opens a hidden path for changes.`,
+			`${hidden} Only a bash command with a write escalation, or the user typing /sandbox write, opens a hidden path for changes. Either one names the file, or the nearest folder that exists when the file is still to be made.`,
 		);
+	}
+}
+
+/** Throws, for the model to read, when `file` is there and is nothing a change can be made to. */
+function refuseNoFile(file: string, tool: "write" | "edit"): void {
+	const stats = statSync(file, { throwIfNoEntry: false });
+	if (stats?.isDirectory()) throw new Error(`${file} is a folder, and ${tool} changes files only.`);
+	// An edit reads what it changes to its end, which a pipe or a device may never reach, or gives only once.
+	if (tool === "edit" && stats !== undefined && !stats.isFile()) {
+		throw new Error(`${file} is not a regular file, and edit changes files only.`);
 	}
 }
 
@@ -215,6 +236,7 @@ function changeOperations(
 		refuseHidden(path, change.tool, ready);
 		const file = (await inSandbox("resolve", path, unescalated())).toString("utf8");
 		refuseHidden(file, change.tool, ready);
+		refuseNoFile(file, change.tool);
 		return file;
 	};
 	let found: Promise<string> | undefined;
@@ -226,9 +248,6 @@ function changeOperations(
 
 	/** The sandbox the file may be written in, with the review that takes when the sandbox does not give it. */
 	const policyToWrite = async (file: string, read?: Buffer): Promise<SandboxPolicy> => {
-		if (statSync(file, { throwIfNoEntry: false })?.isDirectory()) {
-			throw new Error(`${file} is a folder, and ${change.tool} changes files only.`);
-		}
 		const opened = existsSync(file) ? file : openedToCreate(file);
 		const keptReadOnly = isProtected(file, bySettings.readOnly);
 		if (!keptReadOnly && modeAt(bySettings.paths, file) === "write") {
