@@ -5,14 +5,16 @@ import {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { type ExtensionAPI, ProjectTrustStore, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { findEngine } from "./engine/engine.ts";
@@ -1606,8 +1608,8 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	const hidden = (path: string, tool: string): string =>
 		tool === "read"
-			? `${path} is hidden by the user's sandbox settings, so read cannot open it. A bash command with a read escalation can read it. The read tool opens it only after the user keeps that escalation's path for the session, or types /sandbox read.`
-			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. A bash command with a write escalation can change it. The ${tool} tool changes it only after the user keeps that escalation's path for the session, or types /sandbox write. The path to name is the file, or the nearest folder that exists when the file is still to be made.`;
+			? `${path} is hidden by the user's sandbox settings, so read cannot open it. A bash command with a read escalation can read what is there. The read tool opens it only after the user keeps that escalation's path for the session, or types /sandbox read with the path.`
+			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. A bash command with a write escalation can change it. The ${tool} tool changes it only after the user keeps that escalation's path for the session, or types /sandbox write with the path. The path to name is the file, or the nearest folder that exists when the file is still to be made.`;
 
 	it("reads, writes, and edits in the project as Pi's own tools do, and asks nobody", async () => {
 		const test = setup({}, {});
@@ -1795,6 +1797,42 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 
 		expect(readFileSync(other, "utf8")).toBe("untouched\n");
 	});
+
+	it.each([
+		["write", "nothing", undefined],
+		["write", "a file of the same name", "theirs\n"],
+		["edit", "a file that reads the same", "old\n"],
+	] as const)(
+		"lets an approved %s reach no other folder when a link is put on the way to the file meanwhile, with %s behind it",
+		async (tool, _behind, theirs) => {
+			const outside = outsideFolder();
+			const file = join(outside, "asked/deep/notes.txt");
+			const behind = join(outside, "other/deep/notes.txt");
+			mkdirSync(dirname(file), { recursive: true });
+			mkdirSync(dirname(behind), { recursive: true });
+			writeFileSync(file, "old\n");
+			if (theirs !== undefined) writeFileSync(behind, theirs);
+			const test = setup(
+				{},
+				{
+					select: "Approve",
+					whenAsked: () => {
+						renameSync(join(outside, "asked"), join(outside, "asked-before"));
+						symlinkSync(join(outside, "other"), join(outside, "asked"));
+					},
+				},
+			);
+
+			await expect(
+				tool === "write"
+					? test.file("write", { path: file, content: "approved\n" })
+					: test.file("edit", { path: file, edits: [{ oldText: "old", newText: "approved" }] }),
+			).rejects.toThrow(/ELOOP: a link now stands on the way to the file/);
+
+			expect(existsSync(behind) ? readFileSync(behind, "utf8") : undefined).toBe(theirs);
+			expect(readFileSync(join(outside, "asked-before/deep/notes.txt"), "utf8")).toBe("old\n");
+		},
+	);
 
 	it.each([
 		["one that exists", ".git/config", "[core]\n", "outside"],
@@ -2025,21 +2063,35 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		expect(readFileSync(file, "utf8")).toBe("old\n");
 	});
 
+	const CHANGED = "changed while this edit was reviewed, so nothing was written. Read it and send the edit again.";
+	const GONE =
+		"could not be read again after this edit was reviewed, so nothing was written. Check what is there now before changing it again.";
+
 	it.each([
-		["changed", (file: string) => writeFileSync(file, "old line\nadded meanwhile\n"), "old line\nadded meanwhile\n"],
-		["was deleted", (file: string) => rmSync(file), undefined],
-	])("writes nothing when the file %s while the user was asked about an edit of it", async (_, meanwhile, left) => {
+		["changed", (file: string) => writeFileSync(file, "old line\nadded meanwhile\n"), CHANGED],
+		["was deleted", (file: string) => rmSync(file), GONE],
+		[
+			"became a folder",
+			(file: string) => {
+				rmSync(file);
+				mkdirSync(file);
+			},
+			GONE,
+		],
+	])("writes nothing when the file %s while the user was asked about an edit of it", async (_, meanwhile, told) => {
 		const outside = outsideFolder();
 		const file = join(outside, "notes.txt");
 		writeFileSync(file, "old line\n");
 		const test = setup({}, { select: "Approve", whenAsked: () => meanwhile(file) });
+		const left = (): string | undefined =>
+			statSync(file, { throwIfNoEntry: false })?.isFile() === true ? readFileSync(file, "utf8") : undefined;
 
 		await expect(test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })).rejects.toHaveProperty(
 			"message",
-			`${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.`,
+			`${file} ${told}`,
 		);
 
-		expect(existsSync(file) ? readFileSync(file, "utf8") : undefined).toBe(left);
+		expect(left()).toBe(told === CHANGED ? "old line\nadded meanwhile\n" : undefined);
 	});
 
 	it("tells the model that the file is kept open when an edit the user kept it for found the file changed", async () => {
@@ -2053,7 +2105,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 
 		await expect(test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })).rejects.toHaveProperty(
 			"message",
-			`${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.\n\nThe user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:\n  ${file}`,
+			`${file} ${CHANGED}\n\nThe user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:\n  ${file}`,
 		);
 		test.asked.length = 0;
 		await test.file("edit", { path: file, edits: [{ oldText: "other", newText: "new" }] });

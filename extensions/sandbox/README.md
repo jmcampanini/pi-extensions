@@ -32,7 +32,7 @@ When the sandbox blocks a command, the model can send it again with an `escalati
 
 - `read` opens any file a sandboxed command can read.
 - `write` and `edit` change a file in a writable path without asking anyone.
-- A `write` or `edit` anywhere else is reviewed first, for that one file. With the default stages you see the change and approve or deny it. An `edit` is matched against the file before the review, so nobody is asked about one that cannot be made. If the file changes or goes while the edit is reviewed, nothing is written, and the model is told to read the file and send the edit again.
+- A `write` or `edit` anywhere else is reviewed first, for that one file. With the default stages you see the change and approve or deny it. An `edit` is matched against the file before the review, so nobody is asked about one that cannot be made. If the file changes or goes while the edit is reviewed, nothing is written, and the model is told so.
 
 ```text
 Let edit change this file with the sandbox plus write /home/me/app/vendor/retry.js?

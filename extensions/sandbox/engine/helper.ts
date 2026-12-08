@@ -4,8 +4,8 @@ import { RUNTIME } from "./engine.ts";
 
 /**
  * One thing the helper does to one path. `resolve` puts out the file the path leads to. `write` and `create`
- * take the new content on their input, and `create` first makes the folders on the way to the file. `head` and
- * `read` put out bytes of the file.
+ * take the new content on their input, and `create` first makes the folders on the way to the file. Both are
+ * given the file as `resolve` put it out, with no link on the way. `head` and `read` put out bytes of the file.
  */
 export type FileOperation = "resolve" | "access-read" | "head" | "read" | "write" | "create";
 
@@ -26,9 +26,13 @@ export const HEAD_BYTES = 4100;
  * UTF-8 is refused, since as text it would name another file.
  *
  * The other operations do what Pi's own file operations do. Like Pi, the helper reads a regular file up to the
- * size it had when opened, so a file that keeps growing still ends. Unlike Pi, it writes to no link, since it is
- * given a file that `resolve` found and a link put there since is refused, and it empties a file only once all
- * of the new content has come.
+ * size it had when opened, so a file that keeps growing still ends. Unlike Pi, it writes through no link, since
+ * it is given a file that `resolve` found, and a link put on the way since is refused. It goes to the file's
+ * folder one name at a time, making each its working directory once it has seen that the name is a folder and
+ * that the folder it then stands in is that one. The file is opened by its own name from there, so a link put
+ * on the way afterwards does not move the write. A folder on the way that is itself moved takes the write with
+ * it, which gives whoever moved it nothing: moving a folder into a place takes the right to write there. It
+ * empties a file only once all of the new content has come.
  */
 const SCRIPT = `
 const fs = require("node:fs");
@@ -63,14 +67,50 @@ const fileAt = (path, followed) => {
 	const target = text(link, path);
 	return fileAt(target.startsWith("/") ? target : dirname(path) + "/" + target, followed + 1);
 };
+const named = (whole, name, action) => {
+	try {
+		return action();
+	} catch (error) {
+		if (typeof error.message === "string") error.message = error.message.replace("'" + name + "'", () => "'" + whole + "'");
+		throw error;
+	}
+};
+const enter = (folder, make, file) => {
+	const moved = () =>
+		failure("ELOOP", "a link now stands on the way to the file, where none did when the file was found", file);
+	process.chdir("/");
+	let whole = "";
+	for (const name of folder.split("/")) {
+		if (name === "") continue;
+		whole += "/" + name;
+		named(whole, name, () => {
+			let found = fs.lstatSync(name, { throwIfNoEntry: false });
+			if (found === undefined && make) {
+				try {
+					fs.mkdirSync(name);
+				} catch (error) {
+					if (error.code !== "EEXIST") throw error;
+				}
+				found = fs.lstatSync(name);
+			}
+			if (found === undefined) throw failure("ENOENT", "no such file or directory", file);
+			if (found.isSymbolicLink()) throw moved();
+			if (!found.isDirectory()) throw failure("ENOTDIR", "not a directory", file);
+			process.chdir(name);
+			const here = fs.statSync(".");
+			if (here.dev !== found.dev || here.ino !== found.ino) throw moved();
+		});
+	}
+};
 const run = async () => {
 	if (operation === "resolve") process.stdout.write(fileAt(path, 0));
 	if (operation === "access-read") fs.accessSync(path, fs.constants.R_OK);
-	if (operation === "create") fs.mkdirSync(dirname(path), { recursive: true });
 	if (operation === "write" || operation === "create") {
 		const content = await input();
+		enter(dirname(path), operation === "create", path);
 		const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
-		const descriptor = fs.openSync(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o666);
+		const name = basename(path);
+		const descriptor = named(path, name, () => fs.openSync(name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o666));
 		fs.writeFileSync(descriptor, content);
 		fs.closeSync(descriptor);
 	}
@@ -138,11 +178,19 @@ function start(launch: Launch, signal: AbortSignal | undefined): Running {
 	return { child, done };
 }
 
+/**
+ * A file operation that the helper ran and that failed at the file. An error of any other kind means the helper
+ * never got to the file: the sandbox or the runtime did not start, or the call was cancelled.
+ */
+export class FileFailure extends Error {}
+
 /** The error the helper reported, with its code, as Pi's own file operation would have thrown it. */
 function failure(said: string): Error {
 	try {
 		const { code, message } = JSON.parse(said) as { code?: unknown; message?: unknown };
-		if (typeof message === "string") return Object.assign(new Error(message), typeof code === "string" ? { code } : {});
+		if (typeof message === "string") {
+			return Object.assign(new FileFailure(message), typeof code === "string" ? { code } : {});
+		}
 	} catch {
 		// Not the helper's own report, so the sandbox or the runtime failed before the helper ran.
 	}

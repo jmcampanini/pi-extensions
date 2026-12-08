@@ -14,7 +14,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Access, SpecificAccess } from "./access.ts";
 import type { Engine } from "./engine/engine.ts";
-import { type FileOperation, helperProgram, runHelper, streamHelper } from "./engine/helper.ts";
+import { FileFailure, type FileOperation, helperProgram, runHelper, streamHelper } from "./engine/helper.ts";
 import { absolutePath, isProtected, modeAt, type SandboxPolicy, withoutProtection } from "./engine/policy.ts";
 import { imageTypeOf } from "./image-type.ts";
 import { editPatch, writePatch } from "./review/patch.ts";
@@ -158,7 +158,7 @@ function refuseHidden(path: string, tool: "read" | "write" | "edit", { where, by
 		const hidden = `${place} is hidden by the user's sandbox settings, so ${tool} cannot ${tool === "read" ? "open" : "change"} it.`;
 		if (tool === "read") {
 			throw new Error(
-				`${hidden} A bash command with a read escalation can read it. The read tool opens it only after the user keeps that escalation's path for the session, or types /sandbox read.`,
+				`${hidden} A bash command with a read escalation can read what is there. The read tool opens it only after the user keeps that escalation's path for the session, or types /sandbox read with the path.`,
 			);
 		}
 		if (isProtected(place, bySettings.readOnly)) {
@@ -167,7 +167,7 @@ function refuseHidden(path: string, tool: "read" | "write" | "edit", { where, by
 			);
 		}
 		throw new Error(
-			`${hidden} A bash command with a write escalation can change it. The ${tool} tool changes it only after the user keeps that escalation's path for the session, or types /sandbox write. The path to name is the file, or the nearest folder that exists when the file is still to be made.`,
+			`${hidden} A bash command with a write escalation can change it. The ${tool} tool changes it only after the user keeps that escalation's path for the session, or types /sandbox write with the path. The path to name is the file, or the nearest folder that exists when the file is still to be made.`,
 		);
 	}
 }
@@ -247,10 +247,10 @@ function changeOperations(
 			throw refusal;
 		}));
 
-	/** What the file holds now, or nothing when it is gone. */
+	/** What the file holds now, or nothing when no file can be read there any more. */
 	const readNow = (file: string): Promise<Buffer | undefined> =>
 		inSandbox("read", file, unescalated()).catch((error: unknown) => {
-			if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+			if (error instanceof FileFailure) return undefined;
 			throw error;
 		});
 
@@ -278,9 +278,15 @@ function changeOperations(
 		);
 		note = approved.note;
 		// An edit was worked out from the file as it read before the review, which can take a person a while.
-		if (read !== undefined && !(await readNow(file))?.equals(read)) {
-			const changed = `${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.`;
-			throw new Error(note === undefined ? changed : `${changed}\n\n${note}`);
+		if (read !== undefined) {
+			const now = await readNow(file);
+			if (!now?.equals(read)) {
+				const changed =
+					now === undefined
+						? `${file} could not be read again after this edit was reviewed, so nothing was written. Check what is there now before changing it again.`
+						: `${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.`;
+				throw new Error(note === undefined ? changed : `${changed}\n\n${note}`);
+			}
 		}
 		// A change approved to run with no sandbox still runs in one, opened no further than the file's protection.
 		if (approved.access === "full") return withoutProtection(unescalated(), file, opened());
