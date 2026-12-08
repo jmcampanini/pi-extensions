@@ -263,8 +263,8 @@ function changeOperations(
 	/**
 	 * The sandbox the file may be written in, with the review that takes when the sandbox does not give it. What the
 	 * sandbox opens is worked out at each launch, since a file that was there before a review can be gone after it.
-	 * An edit was worked out from the file as it read before the review, which can take a person a while, so it is
-	 * written only while the file still reads that way.
+	 * An edit was worked out from the file as it read before the review, which can take a person a while, so once
+	 * the edit is approved the file is read again, and the edit is refused if it reads differently or cannot be read.
 	 */
 	const policyToWrite = async (file: string, read?: Buffer): Promise<SandboxPolicy> => {
 		const opened = (): string => (existsSync(file) ? file : openedToCreate(file));
