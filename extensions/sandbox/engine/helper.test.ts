@@ -39,40 +39,54 @@ function scratch(): string {
 }
 
 /**
- * Starts the helper outside any sandbox. It waits for its content, which `go` gives it, and `done` resolves to
- * what it reported, or to nothing when it did its work.
+ * Runs the helper outside any sandbox, with `preload` loaded first when given, and resolves to what it reported,
+ * or to nothing when it did its work.
  */
-function start(
+async function run(
 	operation: "write" | "create",
 	path: string,
-): { go(content: string): void; done: Promise<string | undefined> } {
+	content: string,
+	preload?: string,
+): Promise<string | undefined> {
 	const [program, ...args] = helperProgram(operation, path);
-	const helper = spawn(program!, args, { cwd: "/", stdio: ["pipe", "ignore", "pipe"], env: { BUN_BE_BUN: "1" } });
+	const helper = spawn(program!, [...(preload === undefined ? [] : ["--require", preload]), ...args], {
+		cwd: "/",
+		stdio: ["pipe", "ignore", "pipe"],
+		env: { BUN_BE_BUN: "1" },
+	});
 	const said: Buffer[] = [];
 	helper.stderr.on("data", (part: Buffer) => said.push(part));
-	const done = once(helper, "close").then(([code]) => (code === 0 ? undefined : Buffer.concat(said).toString("utf8")));
-	return { go: (content) => helper.stdin.end(content), done };
+	helper.stdin.end(content);
+	const [code] = (await once(helper, "close")) as [number];
+	return code === 0 ? undefined : Buffer.concat(said).toString("utf8");
 }
 
-function run(operation: "write" | "create", path: string, content: string): Promise<string | undefined> {
-	const helper = start(operation, path);
-	helper.go(content);
-	return helper.done;
-}
-
-it("makes every file when several are written at once into folders none of them found there", async () => {
+it("makes the file when another write makes a missing folder on the way between looking for it and making it", async () => {
 	const folder = scratch();
-	// Each helper looks for the folders only once its content has come. Started first and given their content
-	// together, they look at the same moment, so several find a folder missing that another makes before them.
-	const files = Array.from({ length: 48 }, (_, index) => join(folder, `shared-${index % 4}/a/b/c`, `${index}.txt`));
-	const helpers = files.map((file) => start("create", file));
-	await sleep(1000);
-	for (const helper of helpers) helper.go("made\n");
+	const file = join(folder, "shared/deep/notes.txt");
+	// Stands in for the other write: the first time the helper finds `shared` missing, the folder is made before
+	// the helper goes on to make it.
+	const preload = join(folder, "other-write.cjs");
+	writeFileSync(
+		preload,
+		`const fs = require("node:fs");
+const lstatSync = fs.lstatSync;
+let made = false;
+fs.lstatSync = (name, options) => {
+	const found = lstatSync(name, options);
+	if (found === undefined && name === "shared" && !made) {
+		made = true;
+		fs.mkdirSync(name);
+	}
+	return found;
+};
+`,
+	);
 
-	const reported = await Promise.all(helpers.map((helper) => helper.done));
+	const reported = await run("create", file, "made\n", preload);
 
-	expect(reported).toEqual(files.map(() => undefined));
-	expect(files.map((file) => readFileSync(file, "utf8"))).toEqual(files.map(() => "made\n"));
+	expect(reported).toBeUndefined();
+	expect(readFileSync(file, "utf8")).toBe("made\n");
 });
 
 it("names the whole path in a failure, also where the path holds what a replacement would read as a pattern", async () => {
