@@ -2094,24 +2094,79 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		expect(left()).toBe(told === CHANGED ? "old line\nadded meanwhile\n" : undefined);
 	});
 
-	it("tells the model that the file is kept open when an edit the user kept it for found the file changed", async () => {
+	it.each([
+		["an edit, when the file changed", "edit", (file: string) => writeFileSync(file, "other\n"), CHANGED],
+		[
+			"an edit, when the file became a folder",
+			"edit",
+			(file: string) => {
+				rmSync(file);
+				mkdirSync(file);
+			},
+			GONE,
+		],
+		[
+			"a write, when the file became a folder",
+			"write",
+			(file: string) => {
+				rmSync(file);
+				mkdirSync(file);
+			},
+			"EISDIR",
+		],
+	] as const)(
+		"keeps nothing open for the session after %s, since the change was not made",
+		async (_, tool, meanwhile, told) => {
+			const outside = outsideFolder();
+			const file = join(outside, "notes.txt");
+			writeFileSync(file, "old line\n");
+			let changing = true;
+			const test = setup(
+				{},
+				{
+					select: "Approve, and keep the paths for this session",
+					whenAsked: () => {
+						if (changing) meanwhile(file);
+						changing = false;
+					},
+				},
+			);
+
+			const refused = await (
+				tool === "edit"
+					? test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })
+					: test.file("write", { path: file, content: "new\n" })
+			).then(
+				() => undefined,
+				(error: unknown) => (error instanceof Error ? error.message : String(error)),
+			);
+			rmSync(file, { recursive: true, force: true });
+			writeFileSync(file, "old line\n");
+			test.asked.length = 0;
+			await test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] });
+
+			expect(refused).toContain(told === "EISDIR" ? "EISDIR" : `${file} ${told}`);
+			expect(refused).not.toContain("The user keeps this file open");
+			expect(test.asked).toHaveLength(1);
+			expect(readFileSync(file, "utf8")).toBe("new line\n");
+		},
+	);
+
+	it("keeps the file open for the session once the change the user chose to keep it for is made", async () => {
 		const outside = outsideFolder();
 		const file = join(outside, "notes.txt");
 		writeFileSync(file, "old line\n");
-		const test = setup(
-			{},
-			{ select: "Approve, and keep the paths for this session", whenAsked: () => writeFileSync(file, "other\n") },
-		);
+		const test = setup({}, { select: "Approve, and keep the paths for this session" });
 
-		await expect(test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })).rejects.toHaveProperty(
-			"message",
-			`${file} ${CHANGED}\n\nThe user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:\n  ${file}`,
-		);
+		const result = await test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] });
 		test.asked.length = 0;
-		await test.file("edit", { path: file, edits: [{ oldText: "other", newText: "new" }] });
+		await test.file("write", { path: file, content: "again\n" });
 
+		expect(result.text).toContain(
+			`The user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:\n  ${file}`,
+		);
 		expect(test.asked).toEqual([]);
-		expect(readFileSync(file, "utf8")).toBe("new\n");
+		expect(readFileSync(file, "utf8")).toBe("again\n");
 	});
 
 	it("writes an approved file that was deleted while the user was asked about replacing it", async () => {

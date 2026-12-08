@@ -77,7 +77,7 @@ const named = (whole, name, action) => {
 };
 const enter = (folder, make, file) => {
 	const moved = () =>
-		failure("ELOOP", "a link now stands on the way to the file, where none did when the file was found", file);
+		failure("ELOOP", "a link now stands on the way to the file, where none did when the path was checked, so nothing was written. Check where the path leads now before writing again", file);
 	process.chdir("/");
 	let whole = "";
 	for (const name of folder.split("/")) {

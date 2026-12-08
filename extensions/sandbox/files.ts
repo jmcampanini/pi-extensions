@@ -43,10 +43,15 @@ export interface FileToolHost {
 	/** Throws, for the model to read, when nothing can run. */
 	ready(ctx: ExtensionContext): Ready;
 	/**
-	 * Has the stages decide a change. Resolves to the access they approved, with a note for the model when the
-	 * user keeps the file open for the session, and throws their denial.
+	 * Has the stages decide a change, and throws their denial. Resolves to the access they approved and, when the
+	 * user chose to keep the file open for the session, `keep`, which keeps it and gives a note for the model.
+	 * Nothing is kept until `keep` is called.
 	 */
-	approve(request: ReviewRequest, settings: SandboxSettings, call: Call): Promise<{ access: Access; note?: string }>;
+	approve(
+		request: ReviewRequest,
+		settings: SandboxSettings,
+		call: Call,
+	): Promise<{ access: Access; keep?: () => string }>;
 	/** The policy a call runs under: `access` on top of what the session keeps open. */
 	policyWith(settings: SandboxSettings, access: "sandbox" | SpecificAccess, where: Ready["where"]): SandboxPolicy;
 }
@@ -232,6 +237,9 @@ function changeOperations(
 		runHelper(sandbox.launch(helperProgram(operation, file), policy), input, call.signal);
 	let note: string | undefined;
 	let refusal: Error | undefined;
+	// The user's choice to keep the file open, made in the review. It is kept only once the change is made, since
+	// what is at the path when a change fails may not be the file the user was asked about.
+	let keepOnceWritten: (() => string) | undefined;
 
 	const find = async (path: string): Promise<string> => {
 		refuseHidden(path, change.tool, ready);
@@ -276,7 +284,7 @@ function changeOperations(
 			settings,
 			call,
 		);
-		note = approved.note;
+		keepOnceWritten = approved.keep;
 		// An edit was worked out from the file as it read before the review, which can take a person a while.
 		if (read !== undefined) {
 			const now = await readNow(file);
@@ -285,12 +293,17 @@ function changeOperations(
 					now === undefined
 						? `${file} could not be read again after this edit was reviewed, so nothing was written. Check what is there now before changing it again.`
 						: `${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.`;
-				throw new Error(note === undefined ? changed : `${changed}\n\n${note}`);
+				throw new Error(changed);
 			}
 		}
 		// A change approved to run with no sandbox still runs in one, opened no further than the file's protection.
 		if (approved.access === "full") return withoutProtection(unescalated(), file, opened());
 		return host.policyWith(settings, withWrite(approved.access, opened()), where);
+	};
+
+	const writeTo = async (operation: "write" | "create", file: string, content: string, read?: Buffer) => {
+		await inSandbox(operation, file, await policyToWrite(file, read), Buffer.from(content, "utf-8"));
+		note = keepOnceWritten?.();
 	};
 
 	let read: Buffer | undefined;
@@ -309,19 +322,13 @@ function changeOperations(
 				read = await inSandbox("read", await fileAt(path), unescalated());
 				return read;
 			},
-			writeFile: async (path, content) => {
-				const file = await fileAt(path);
-				await inSandbox("write", file, await policyToWrite(file, read), Buffer.from(content, "utf-8"));
-			},
+			writeFile: async (path, content) => writeTo("write", await fileAt(path), content, read),
 		},
 		write: {
 			// Pi asks for the folder before it names the file. The helper makes the folder as it makes the file,
 			// in one sandbox.
 			mkdir: async () => {},
-			writeFile: async (path, content) => {
-				const file = await fileAt(path);
-				await inSandbox("create", file, await policyToWrite(file), Buffer.from(content, "utf-8"));
-			},
+			writeFile: async (path, content) => writeTo("create", await fileAt(path), content),
 		},
 	};
 }

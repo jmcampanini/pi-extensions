@@ -382,10 +382,12 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		approve: async (request, settings, call) => {
 			const { access, keepPaths } = await decide(request, settings, call);
 			if (keepPaths !== true || typeof access === "string") return { access };
-			keep(access);
 			return {
 				access,
-				note: `The user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:${listed(access.write)}`,
+				keep: () => {
+					keep(access);
+					return `The user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:${listed(access.write)}`;
+				},
 			};
 		},
 	});

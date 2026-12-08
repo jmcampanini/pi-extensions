@@ -47,7 +47,7 @@ Let edit change this file with the sandbox plus write /home/me/app/vendor/retry.
   Deny
 ```
 
-Approving opens that file for that call. Keeping it leaves the file open for writing until the session ends, for `bash` as well.
+Approving opens that file for that call. Keeping it leaves the file open for writing until the session ends, for `bash` as well. A change that fails, for example because the file changed during the review, keeps nothing open.
 
 A change to the project's `.pi` folder or to git's `hooks` or `config` asks to run with no sandbox, as a command that writes there must. Once approved, the change is still made inside the sandbox, with that one protection lifted for the call.
 
