@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EvidenceEntry } from "./evidence.ts";
-import { ESCALATED, NO_MODEL, PLAIN } from "./fixtures.ts";
+import { EDIT, ESCALATED, NO_MODEL, PLAIN } from "./fixtures.ts";
 import type { ReviewerHost, Verdict } from "./model.ts";
 import type { TrustedFile } from "./policy.ts";
 import type { ReviewPrompt } from "./prompt.ts";
@@ -271,6 +271,44 @@ describe("the model stage", () => {
 		cancel.abort();
 
 		await expect(review).rejects.toThrow("the review was cancelled");
+	});
+
+	it("shows the model a file change as an apply_patch action, and approves the access the change needs", async () => {
+		const { stage, sent } = reviewer([JSON.stringify(ALLOW)]);
+
+		const outcome = await stage.review(EDIT, []);
+
+		expect(sent[0]!.parts.at(-1)).toBe(
+			[
+				"The coding agent has requested the following action:",
+				">>> APPROVAL REQUEST START",
+				"Assess the exact planned action below.",
+				"Planned action JSON:",
+				"{",
+				'  "tool": "apply_patch",',
+				'  "cwd": "/repo",',
+				'  "files": [',
+				'    "/repo/vendor/retry.js"',
+				"  ],",
+				'  "patch": "*** Begin Patch\\n*** Update File: /repo/vendor/retry.js\\n@@\\n-delay: 100\\n+delay: 250\\n*** End Patch"',
+				"}",
+				">>> APPROVAL REQUEST END",
+				"",
+			].join("\n"),
+		);
+		expect(outcome).toMatchObject({
+			outcome: "approve",
+			access: { network: false, write: ["/repo/vendor/retry.js"], read: [] },
+		});
+	});
+
+	it("refuses a change too long to review whole, before it asks the model", async () => {
+		const { stage, sent } = reviewer([JSON.stringify(ALLOW)]);
+
+		await expect(stage.review({ ...EDIT, patch: "x".repeat(64_001) }, [])).rejects.toThrow(
+			"the change is 64001 bytes, more than a reviewer reads in one piece (64000 bytes)",
+		);
+		expect(sent).toEqual([]);
 	});
 
 	it("refuses a command too long to review whole, before it asks the model", async () => {

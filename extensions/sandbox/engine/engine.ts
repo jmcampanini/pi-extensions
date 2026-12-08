@@ -2,13 +2,20 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { chooseProcMount, type PathKind, planBubblewrap, type ProcMount } from "./linux/bubblewrap.ts";
-import { isInside, type SandboxPolicy } from "./policy.ts";
+import { isInside, type ProtectedPath, type SandboxPolicy } from "./policy.ts";
 import { unixSocketFilter } from "./linux/seccomp.ts";
 import { seatbeltProfile } from "./macos/seatbelt.ts";
 
 const SEATBELT = "/usr/bin/sandbox-exec";
 
-/** A program to start directly, with no shell in between, that runs one command inside the sandbox. */
+/**
+ * The program Pi runs as, which also runs the file tools' helper inside the sandbox. It stays read-only in every
+ * sandbox, so no write grant lets a command replace what a later helper would run as.
+ */
+export const RUNTIME = realpathSync(process.execPath);
+const KEPT_RUNTIME: ProtectedPath = { path: RUNTIME, placeholder: "none" };
+
+/** A program to start directly, with no shell in between, that runs another program inside the sandbox. */
 export interface Launch {
 	file: string;
 	args: string[];
@@ -19,8 +26,8 @@ export interface Launch {
 }
 
 export interface Engine {
-	/** How to run `command` under `shellPath`, or Pi's default shell, inside a sandbox with the reach `policy` describes. */
-	launch(command: string, policy: SandboxPolicy, shellPath?: string): Launch;
+	/** How to run the program `argv` inside a sandbox with the reach `policy` describes. */
+	launch(argv: string[], policy: SandboxPolicy): Launch;
 	/** On Linux, where the sandbox's /proc comes from. */
 	proc?: ProcMount;
 }
@@ -34,9 +41,9 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 		if (kindOf(SEATBELT) !== "file")
 			return { problem: `${SEATBELT} is missing, and macOS commands are sandboxed with it.` };
 		return {
-			launch: (command, policy, shellPath) => ({
+			launch: (argv, policy) => ({
 				file: SEATBELT,
-				args: ["-p", seatbeltProfile(policy), ...inShell(command, shellPath)],
+				args: ["-p", seatbeltProfile({ ...policy, readOnly: [...policy.readOnly, KEPT_RUNTIME] }), ...argv],
 				inputs: [],
 				cleanUp: () => {},
 			}),
@@ -60,7 +67,7 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 	// Bubblewrap itself stays read-only in every sandbox, so no write grant lets a command replace it.
 	const plan = (policy: SandboxPolicy, proc: ProcMount) =>
 		planBubblewrap(
-			{ ...policy, readOnly: [...policy.readOnly, { path: bubblewrap, placeholder: "none" }] },
+			{ ...policy, readOnly: [...policy.readOnly, { path: bubblewrap, placeholder: "none" }, KEPT_RUNTIME] },
 			kindOf,
 			proc,
 		);
@@ -82,11 +89,11 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 
 	return {
 		proc,
-		launch: (command, policy, shellPath) => {
+		launch: (argv, policy) => {
 			const { args, leftovers } = plan(policy, proc);
 			return {
 				file: bubblewrap,
-				args: ["--seccomp", "3", ...args, "--", ...inShell(command, shellPath)],
+				args: ["--seccomp", "3", ...args, "--", ...argv],
 				inputs: [filter],
 				cleanUp: () => {
 					for (const { path, kind } of leftovers) {
@@ -103,7 +110,8 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 	};
 }
 
-function inShell(command: string, shellPath: string | undefined): string[] {
+/** The program that runs `command` under `shellPath`, or under Pi's default shell. */
+export function inShell(command: string, shellPath?: string): string[] {
 	return [shellPath ?? defaultShell(), "-c", command];
 }
 

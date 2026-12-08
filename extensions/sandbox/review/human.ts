@@ -1,5 +1,6 @@
 import { type Access, describeAccess, isRecord } from "../access.ts";
-import type { ReviewContext, ReviewRequest, StageOutcome } from "./review.ts";
+import { patchBody } from "./patch.ts";
+import { accessAsked, type ReviewContext, type ReviewRequest, type StageOutcome } from "./review.ts";
 
 /** The two dialogs the human stage needs. Each resolves to undefined when the user dismisses it. */
 export interface Prompter {
@@ -17,14 +18,15 @@ export async function reviewWithHuman(
 	request: ReviewRequest,
 	context: ReviewContext,
 ): Promise<StageOutcome> {
-	const access = request.escalation?.access ?? "sandbox";
+	const access = accessAsked(request);
 	const shown = context.slice(0, 5);
 	const hiddenNotes = context.length - shown.length;
+	const reason = request.tool === "bash" ? request.escalation?.reason : undefined;
 	const question = [
-		...asked(access),
+		...asked(request, access),
 		"",
-		clip(request.command, 10, 600),
-		...(request.escalation === null ? [] : ["", `Reason: ${clip(request.escalation.reason, 3, 300)}`]),
+		clip(request.tool === "bash" ? request.command : patchBody(request.patch), 10, 600),
+		...(reason === undefined ? [] : ["", `Reason: ${clip(reason, 3, 300)}`]),
 		...shown.map((entry) => clip(leftBy(entry), 1, 300)),
 		...(hiddenNotes > 0 ? [`… ${hiddenNotes} more notes from earlier stages not shown here`] : []),
 	].join("\n");
@@ -55,7 +57,9 @@ function leftBy(entry: ReviewContext[number]): string {
 }
 
 /** What is asked, on one line, or with each thing on a line of its own when there are several to read through. */
-function asked(access: Access): string[] {
+function asked(request: ReviewRequest, access: Access): string[] {
+	if (request.tool !== "bash") return [`Let ${request.tool} change this file with ${describeAccess(access)}?`];
+
 	const extras =
 		typeof access === "string"
 			? []
@@ -68,7 +72,7 @@ function asked(access: Access): string[] {
 	return ["Run this command with the sandbox plus all of this?", ...extras.map((extra) => `  ${extra}`)];
 }
 
-/** Cuts text so the question and the choices stay on screen with it. The whole command is in the tool call itself. */
+/** Cuts text so the question and the choices stay on screen with it. The whole command or change is in the tool call itself. */
 function clip(text: string, maxLines: number, maxChars: number): string {
 	const lines = text.split("\n");
 	const kept = lines.slice(0, maxLines).join("\n").slice(0, maxChars);

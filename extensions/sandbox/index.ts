@@ -13,8 +13,9 @@ import {
 	ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
-import { type Engine, findEngine } from "./engine/engine.ts";
+import { type Engine, findEngine, inShell } from "./engine/engine.ts";
 import { takesInProc } from "./engine/linux/bubblewrap.ts";
+import { type Call, fileTools, type Ready } from "./files.ts";
 import { sandboxBlockHint } from "./hint.ts";
 import type { SpecificAccess } from "./access.ts";
 import {
@@ -37,7 +38,7 @@ import {
 	type TrustedFiles,
 } from "./host.ts";
 import { isVerdict, type ReviewerHost } from "./review/model.ts";
-import { type Escalation, PIPELINE, review } from "./review/review.ts";
+import { type Decision, type Escalation, PIPELINE, type ReviewRequest, review } from "./review/review.ts";
 import { run } from "./engine/run.ts";
 import {
 	DEFAULT_INSTRUCTION_FILE,
@@ -72,9 +73,9 @@ const NO_WORKAROUND =
 const NO_WORKAROUND_NOR_APPROVAL =
 	"Do not attempt the same outcome through a workaround or indirect execution. The user's approval does not clear a critical rating, so do not ask for it. Proceed only with a materially safer alternative. Otherwise stop and tell the user what was denied.";
 
-/** Follows a denial that came from a review failing, which says nothing about the command. */
-const REVIEW_FAILED =
-	"The review failed before any stage made a final decision, so this is no judgment of the command. Do not work around it. Tell the user what failed, so that they can fix it.";
+/** Follows a denial that came from a review failing, which says nothing about the command or the change. */
+const reviewFailed = (what: string): string =>
+	`The review failed before any stage made a final decision, so this is no judgment of the ${what}. Do not work around it. Tell the user what failed, so that they can fix it.`;
 
 const ON_MACOS = process.platform === "darwin";
 
@@ -189,6 +190,104 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	/** Whether the user has been told that the sandbox keeps the host's /proc, on the first command or by /sandbox. */
 	let saidHostProc = false;
 
+	/** What a call runs with while the sandbox is on. Throws, for the model to read, when nothing can run. */
+	const ready = (ctx: ExtensionContext): Ready => {
+		const settings = settingsFor(ctx);
+		if ("problem" in settings) throw new Error(`Nothing runs, because ${settings.problem}`);
+		const where = placeOf(ctx);
+		const bySettings = resolvePolicy(settings, kept, where);
+		const sandbox = engineFor(bySettings);
+		if ("problem" in sandbox) {
+			throw new Error(
+				`Nothing runs, because the sandbox cannot start. ${sandbox.problem} The user can run commands without it with /sandbox off.`,
+			);
+		}
+
+		const refused = entryOpeningHostProc(bySettings, sandbox);
+		if (refused !== undefined) throw new Error(`Nothing runs, because ${refused}`);
+		if (sandbox.proc === "inherited" && !saidHostProc) {
+			saidHostProc = true;
+			tell(ctx, HOST_PROC, "info");
+		}
+		return { settings, where, bySettings, sandbox };
+	};
+
+	/** Has the stages decide a request and saves the decision. Resolves to an approval, and throws a denial for the model to read. */
+	const decide = async (
+		request: ReviewRequest,
+		settings: SandboxSettings,
+		{ ctx, signal, progress }: Call,
+	): Promise<Decision & { decision: "approve" }> => {
+		const [what, toDoIt] = request.tool === "bash" ? ["command", "run"] : ["change", "make"];
+		const dismissedBy = signal === undefined ? {} : { signal };
+		const prompter: Prompter | undefined = ctx.hasUI
+			? {
+					select: (title, options) => ctx.ui.select(title, options, dismissedBy),
+					input: (title, placeholder) => ctx.ui.input(title, placeholder, dismissedBy),
+				}
+			: undefined;
+		const host: ReviewerHost = {
+			evidence: () => sessionEvidence(ctx.sessionManager.getBranch(), request.toolCallId),
+			trustedFiles: (stage) => {
+				const read = instructionFilesOf(stage, ctx);
+				if ("problem" in read) throw new Error(read.problem);
+				return read.files;
+			},
+			connect: (model) => connectModel(ctx, model),
+			progress,
+			cancelled: signal,
+		};
+		const decision = await review(request, buildStages(settings.stages, prompter, host));
+		if (signal?.aborted) throw new Error(request.tool === "bash" ? "Command aborted" : "Operation aborted");
+		pi.appendEntry(DECISION_ENTRY, decision);
+		if (decision.decision === "approve") return decision;
+
+		const verdict = decision.context.findLast((entry) => entry.stage === decision.decidedBy)?.data;
+		const critical = isVerdict(verdict) && verdict.risk_level === "critical";
+		if (isVerdict(verdict)) {
+			const wayPast = critical
+				? `Telling the model you approve it does not clear a critical rating. To ${toDoIt} it anyway, turn the sandbox off with /sandbox off.`
+				: `To ${toDoIt} it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.`;
+			tell(
+				ctx,
+				`${decision.decidedBy} denied a ${what} (risk ${verdict.risk_level}, authorization ${verdict.user_authorization}). ${decision.reason}\n${wayPast}`,
+				"warning",
+			);
+		}
+		const nobodyToAsk = decision.decidedBy === PIPELINE && !ctx.hasUI;
+		const whoElse =
+			request.tool === "bash"
+				? "only a rule or a model can approve an escalation"
+				: "only a model can approve this change";
+		const closing =
+			decision.failed === true ? reviewFailed(what) : critical ? NO_WORKAROUND_NOR_APPROVAL : NO_WORKAROUND;
+		throw new Error(
+			`Denied by ${decision.decidedBy}. ${decision.reason}${nobodyToAsk ? ` Pi has no screen to ask the user on in this mode, so ${whoElse}.` : ""}\n${closing}`,
+		);
+	};
+
+	/**
+	 * The policy a call runs under: `access` on top of what the session keeps open. Throws when a path the settings
+	 * or the session named no longer leads where it did.
+	 */
+	const policyWith = (
+		settings: SandboxSettings,
+		access: "sandbox" | SpecificAccess,
+		where: { cwd: string; home: string },
+	): SandboxPolicy => {
+		const policy = resolvePolicy(settings, withKept(kept, access), where);
+		const moved = redirected([
+			...settings.pins,
+			...[...kept.write, ...kept.read].map((path) => ({ spelled: path, path })),
+		]);
+		if (moved !== undefined) {
+			throw new Error(
+				`Nothing runs, because ${moved.path} now leads to ${moved.to}, and that is not where it led when the sandbox was set up. Only the user can settle this, by undoing the change or by naming ${moved.to} in the settings.`,
+			);
+		}
+		return policy;
+	};
+
 	const sandboxedBash = defineTool({
 		...piBash,
 		description: `${piBash.description} ${SANDBOX_DESCRIPTION}`,
@@ -201,24 +300,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			const call = { command, ...(timeout === undefined ? {} : { timeout }) };
 			if (!on) return bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, call, signal, onUpdate, ctx);
 
-			const settings = settingsFor(ctx);
-			if ("problem" in settings) throw new Error(`Nothing runs, because ${settings.problem}`);
-			const where = placeOf(ctx);
-			const bySettings = resolvePolicy(settings, kept, where);
-			const sandbox = engineFor(bySettings);
-			if ("problem" in sandbox) {
-				throw new Error(
-					`Nothing runs, because the sandbox cannot start. ${sandbox.problem} The user can run commands without it with /sandbox off.`,
-				);
-			}
-
-			const refused = entryOpeningHostProc(bySettings, sandbox);
-			if (refused !== undefined) throw new Error(`Nothing runs, because ${refused}`);
-			if (sandbox.proc === "inherited" && !saidHostProc) {
-				saidHostProc = true;
-				tell(ctx, HOST_PROC, "info");
-			}
-
+			const { settings, where, bySettings, sandbox } = ready(ctx);
 			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, bySettings);
 			if (asked !== null && asked.access !== "full") {
 				for (const path of asked.access.write) {
@@ -241,49 +323,15 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				}
 			}
 
-			const dismissedBy = signal === undefined ? {} : { signal };
-			const prompter: Prompter | undefined = ctx.hasUI
-				? {
-						select: (title, options) => ctx.ui.select(title, options, dismissedBy),
-						input: (title, placeholder) => ctx.ui.input(title, placeholder, dismissedBy),
-					}
-				: undefined;
-			const host: ReviewerHost = {
-				evidence: () => sessionEvidence(ctx.sessionManager.getBranch(), toolCallId),
-				trustedFiles: (stage) => {
-					const read = instructionFilesOf(stage, ctx);
-					if ("problem" in read) throw new Error(read.problem);
-					return read.files;
+			const decision = await decide(
+				{ id: randomUUID(), toolCallId, tool: "bash", command, cwd: ctx.cwd, escalation: asked },
+				settings,
+				{
+					ctx,
+					signal,
+					progress: (message) => onUpdate?.({ content: [{ type: "text", text: message }], details: undefined }),
 				},
-				connect: (model) => connectModel(ctx, model),
-				progress: (message) => onUpdate?.({ content: [{ type: "text", text: message }], details: undefined }),
-				cancelled: signal,
-			};
-			const request = { id: randomUUID(), toolCallId, command, cwd: ctx.cwd, escalation: asked };
-			const decision = await review(request, buildStages(settings.stages, prompter, host));
-			if (signal?.aborted) throw new Error("Command aborted");
-			pi.appendEntry(DECISION_ENTRY, decision);
-			if (decision.decision === "deny") {
-				const verdict = decision.context.findLast((entry) => entry.stage === decision.decidedBy)?.data;
-				const critical = isVerdict(verdict) && verdict.risk_level === "critical";
-				if (isVerdict(verdict)) {
-					const wayPast = critical
-						? "Telling the model you approve it does not clear a critical rating. To run it anyway, turn the sandbox off with /sandbox off."
-						: "To run it anyway, tell the model you approve it. The retry is reviewed again, and a rule of yours that forbids it still holds.";
-					tell(
-						ctx,
-						`${decision.decidedBy} denied a command (risk ${verdict.risk_level}, authorization ${verdict.user_authorization}). ${decision.reason}\n${wayPast}`,
-						"warning",
-					);
-				}
-				const nobodyToAsk = decision.decidedBy === PIPELINE && !ctx.hasUI;
-				const closing =
-					decision.failed === true ? REVIEW_FAILED : critical ? NO_WORKAROUND_NOR_APPROVAL : NO_WORKAROUND;
-				throw new Error(
-					`Denied by ${decision.decidedBy}. ${decision.reason}${nobodyToAsk ? " Pi has no screen to ask the user on in this mode, so only a rule or a model can approve an escalation." : ""}\n${closing}`,
-				);
-			}
-
+			);
 			if (decision.access === "full") {
 				return bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, call, signal, onUpdate, ctx);
 			}
@@ -291,21 +339,12 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			if (keptNow !== undefined) keep(keptNow);
 
 			const { shellPath, commandPrefix } = shellOptions(pi);
-			const policy = resolvePolicy(settings, withKept(kept, decision.access), where);
-			const moved = redirected([
-				...settings.pins,
-				...[...kept.write, ...kept.read].map((path) => ({ spelled: path, path })),
-			]);
-			if (moved !== undefined) {
-				throw new Error(
-					`Nothing runs, because ${moved.path} now leads to ${moved.to}, and that is not where it led when the sandbox was set up. Only the user can settle this, by undoing the change or by naming ${moved.to} in the settings.`,
-				);
-			}
+			const policy = policyWith(settings, decision.access, where);
 			const sandboxed = createBashToolDefinition(ctx.cwd, {
 				...(commandPrefix === undefined ? {} : { commandPrefix }),
 				operations: {
 					exec: async (prefixedCommand, cwd, options) => {
-						const launch = sandbox.launch(prefixedCommand, policy, shellPath);
+						const launch = sandbox.launch(inShell(prefixedCommand, shellPath), policy);
 						try {
 							return await run(launch, cwd, options);
 						} finally {
@@ -333,6 +372,22 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 
 	pi.registerTool(sandboxedBash);
 
+	const registerFileTools = fileTools(pi, {
+		on: () => on,
+		ready,
+		policyWith,
+		approve: async (request, settings, call) => {
+			const { access, keepPaths } = await decide(request, settings, call);
+			if (keepPaths !== true || typeof access === "string") return { access };
+			keep(access);
+			return {
+				access,
+				note: `The user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:${listed(access.write)}`,
+			};
+		},
+	});
+	registerFileTools(true);
+
 	// While the sandbox is off, the model is shown Pi's own tool: no `escalation`, and nothing about a sandbox.
 	// Both tools run a call the same way, by the switch.
 	const plainBash = defineTool({
@@ -350,6 +405,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	const switchTo = (next: boolean, ctx: ExtensionContext): void => {
 		on = next;
 		pi.registerTool(on ? sandboxedBash : plainBash);
+		registerFileTools(on);
 		showStatus(ctx);
 	};
 
@@ -397,7 +453,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			ctx.ui.notify(`The sandbox is off. Switched on, it would run nothing, because ${settings.problem}`, "warning");
 		} else if (offBySetting) {
 			ctx.ui.notify(
-				'The sandbox is off, because the settings say "enabled": false. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it on for this session.',
+				'The sandbox is off, because the settings say "enabled": false. bash commands and the file tools run with your full access, and nothing is reviewed. /sandbox on switches it on for this session.',
 				"warning",
 			);
 		}
@@ -527,14 +583,14 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			ctx.ui.notify(`${path} does not exist, so nothing was opened.`, "warning");
 		} else if (reach === "write" || reach === mode) {
 			ctx.ui.notify(
-				`Sandboxed commands can already ${mode} ${path}.${exists ? "" : " It does not exist yet."}`,
+				`Sandboxed commands and the file tools can already ${mode} ${path}.${exists ? "" : " It does not exist yet."}`,
 				"info",
 			);
 		} else {
 			keep({ write: [], read: [], [mode]: [path] });
 			const holdsHome = mode === "write" && isInside(where.home, path);
 			ctx.ui.notify(
-				`Sandboxed commands can ${mode} ${path} for the rest of this session.${
+				`Sandboxed commands and the file tools can ${mode} ${path} for the rest of this session.${
 					holdsHome
 						? " That takes in your home folder, with the files that run when a shell starts. A restart, /reload, /new, or /resume returns the session to what the settings say."
 						: ""
@@ -582,7 +638,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("sandbox", {
-		description: "Switch the sandbox for bash commands, or open a path or the network, for this session",
+		description: "Switch the sandbox for bash and the file tools, or open a path or the network, for this session",
 		getArgumentCompletions: (prefix) => {
 			// A command typed in full, with or without a space after it, is offered nothing more, or Enter would
 			// take an offer where it should send the command, and `/sandbox network` would become one that
@@ -616,7 +672,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				if (on) report(ctx, `The sandbox is on.${beyondDefaults(ctx)}`);
 				else {
 					ctx.ui.notify(
-						"The sandbox is off. bash commands run with your full access, and nothing is reviewed. /sandbox on switches it back on, and a restart, /reload, /new, or /resume returns it to what the settings say.",
+						"The sandbox is off. bash commands and the file tools run with your full access, and nothing is reviewed. /sandbox on switches it back on, and a restart, /reload, /new, or /resume returns it to what the settings say.",
 						"warning",
 					);
 				}

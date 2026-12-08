@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SandboxSettings } from "../settings.ts";
-import { pinPath, redirected, replaceableLink, resolvePolicy, type SandboxPolicy } from "./policy.ts";
+import {
+	pinPath,
+	redirected,
+	replaceableLink,
+	resolvePolicy,
+	type SandboxPolicy,
+	withoutProtection,
+} from "./policy.ts";
 
 describe("resolvePolicy", () => {
 	let root: string;
@@ -267,5 +274,55 @@ describe("resolvePolicy", () => {
 		symlinkSync(join(home, "elsewhere"), join(cwd, ".git"));
 
 		expect(writable(resolvePolicy(settings, "sandbox", { cwd, home }))).toEqual([cwd, "/scratch"]);
+	});
+});
+
+describe("withoutProtection", () => {
+	const policy: SandboxPolicy = {
+		network: false,
+		paths: [
+			{ path: "/repo", mode: "write" },
+			{ path: "/git", mode: "write" },
+		],
+		readOnly: [
+			{ path: "/repo/.pi", placeholder: "folder" },
+			{ path: "/git/hooks", placeholder: "folder" },
+			{ path: "/git/config", placeholder: "file" },
+			{ path: "/git/worktrees", placeholder: "folder", except: "/git/worktrees/mine" },
+			{ path: "/git/worktrees/mine/config.worktree", placeholder: "file" },
+		],
+	};
+	const [pi, hooks, config, worktrees, ownConfig] = policy.readOnly;
+
+	it("leaves one existing file out of the protection that holds it, which still holds the rest", () => {
+		const opened = withoutProtection(policy, "/git/hooks/pre-commit", "/git/hooks/pre-commit");
+
+		expect(opened.readOnly).toEqual([pi, { ...hooks, except: "/git/hooks/pre-commit" }, config, worktrees, ownConfig]);
+		expect(opened.paths.at(-1)).toEqual({ path: "/git/hooks/pre-commit", mode: "write" });
+	});
+
+	it("drops a protection of the file itself, and one of the folder that has to be opened to make the file", () => {
+		expect(withoutProtection(policy, "/git/config", "/git/config").readOnly).toEqual([pi, hooks, worktrees, ownConfig]);
+		expect(withoutProtection(policy, "/repo/.pi/new.json", "/repo/.pi").readOnly).toEqual([
+			hooks,
+			config,
+			worktrees,
+			ownConfig,
+		]);
+	});
+
+	it("keeps the other worktrees' records protected when the file is this worktree's own", () => {
+		const file = "/git/worktrees/mine/config.worktree";
+
+		expect(withoutProtection(policy, file, file).readOnly).toEqual([pi, hooks, config, worktrees]);
+	});
+
+	it("replaces a rule for the opened path, so one that set it to read does not hold for the call", () => {
+		const read: SandboxPolicy = { ...policy, paths: [...policy.paths, { path: "/repo/.pi", mode: "read" }] };
+
+		expect(withoutProtection(read, "/repo/.pi/new.json", "/repo/.pi").paths).toEqual([
+			...policy.paths,
+			{ path: "/repo/.pi", mode: "write" },
+		]);
 	});
 });

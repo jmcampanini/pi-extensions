@@ -22,7 +22,8 @@ export function buildStages(
 function reviewerFor(stage: StageSettings, prompter: Prompter | undefined, host: ReviewerHost): Stage["review"] {
 	switch (stage.type) {
 		case "rules":
-			return (request) => reviewWithRules(stage.rules, request.command);
+			return (request) =>
+				request.tool === "bash" ? reviewWithRules(stage.rules, request.command) : { outcome: "pass" };
 		case "sandbox-by-default":
 			return reviewByDefault;
 		case "human":

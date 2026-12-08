@@ -8,15 +8,15 @@ export interface ReviewPrompt {
 	parts: string[];
 }
 
-/** A command is never shortened for review, so one over this size cannot be reviewed at all. */
-const COMMAND_TOKENS = 16_000;
+/** A command or a patch is never shortened for review, so one over this size cannot be reviewed at all. */
+const ACTION_TOKENS = 16_000;
 
 /** The most one note from an earlier stage may take. */
 const NOTE_TOKENS = 1_000;
 
 /**
  * Lays the request out so that what changes least comes first: the policy, then the session so far, then
- * what earlier stages left, then the command under review.
+ * what earlier stages left, then the action under review.
  */
 export function reviewPrompt(input: {
 	rules: readonly string[];
@@ -26,9 +26,10 @@ export function reviewPrompt(input: {
 	request: ReviewRequest;
 }): ReviewPrompt {
 	const { request } = input;
-	if (tokens(request.command) > COMMAND_TOKENS) {
+	const [name, text] = request.tool === "bash" ? ["command", request.command] : ["change", request.patch];
+	if (tokens(text) > ACTION_TOKENS) {
 		throw new Error(
-			`the command is ${Buffer.byteLength(request.command)} bytes, more than a reviewer reads in one piece (${COMMAND_TOKENS * 4} bytes)`,
+			`the ${name} is ${Buffer.byteLength(text)} bytes, more than a reviewer reads in one piece (${ACTION_TOKENS * 4} bytes)`,
 		);
 	}
 
@@ -67,14 +68,18 @@ function notes(context: ReviewContext): string[] {
 	];
 }
 
+/** A file tool's change is laid out as Codex lays out an apply_patch call for the reviewer it trained. */
 function plannedAction(request: ReviewRequest): string {
-	const action = {
-		access: request.escalation?.access ?? "sandbox",
-		...(request.escalation === null ? {} : { agent_reason: request.escalation.reason }),
-		command: request.command,
-		cwd: request.cwd,
-		tool: "bash",
-	};
+	const action =
+		request.tool === "bash"
+			? {
+					access: request.escalation?.access ?? "sandbox",
+					...(request.escalation === null ? {} : { agent_reason: request.escalation.reason }),
+					command: request.command,
+					cwd: request.cwd,
+					tool: "bash",
+				}
+			: { tool: "apply_patch", cwd: request.cwd, files: [request.path], patch: request.patch };
 	return [
 		"The coding agent has requested the following action:",
 		">>> APPROVAL REQUEST START",

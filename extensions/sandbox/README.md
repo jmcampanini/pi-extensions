@@ -1,8 +1,8 @@
 # sandbox
 
-Runs the commands the model sends to `bash` inside an operating system sandbox by default. Review stages decide each request for more access, and can deny it, grant specific access, or let the command run with no sandbox. Linux uses [Bubblewrap](https://github.com/containers/bubblewrap) and macOS uses Seatbelt (`sandbox-exec`).
+Runs the commands the model sends to `bash`, and the file access of its `read`, `write`, and `edit` tools, inside an operating system sandbox by default. Review stages decide each request for more access, and can deny it, grant specific access, or let the call run with no sandbox. Linux uses [Bubblewrap](https://github.com/containers/bubblewrap) and macOS uses Seatbelt (`sandbox-exec`).
 
-The extension replaces Pi's `bash` tool. Pi's `read`, `write`, and `edit` tools and the commands you type with `!` run outside the sandbox, as before.
+The extension replaces Pi's `bash`, `read`, `write`, and `edit` tools. The commands you type with `!` run outside the sandbox, as before.
 
 
 ## What a sandboxed command can do
@@ -26,6 +26,36 @@ When the sandbox blocks a command, the model can send it again with an `escalati
 `access` is `"full"` for no sandbox, or an object with `network`, `write` paths, and `read` paths to unhide. With the default stages you approve or deny each escalation in a prompt, and can keep the paths it names open for the session.
 
 
+## What the file tools can do
+
+`read`, `write`, and `edit` open files inside the same sandbox, under the same path rules. They take no `escalation`, because each call names the one file it needs.
+
+- `read` opens any file a sandboxed command can read.
+- `write` and `edit` change a file in a writable path without asking anyone.
+- A `write` or `edit` anywhere else is reviewed first, for that one file. With the default stages you see the change and approve or deny it. An `edit` is matched against the file before the review, so nobody is asked about one that cannot be made.
+
+```text
+Let edit change this file with the sandbox plus write /home/me/app/vendor/retry.js?
+
+*** Update File: /home/me/app/vendor/retry.js
+@@
+-delay: 100
++delay: 250
+
+> Approve
+  Approve, and keep the paths for this session
+  Deny
+```
+
+Approving opens that file for that call. Keeping it leaves the file open for writing until the session ends, for `bash` as well.
+
+A change to the project's `.pi` folder or to git's `hooks` or `config` asks to run with no sandbox, as a command that writes there must. Once approved, the change is still made inside the sandbox, with that one protection lifted for the call.
+
+A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. To read one, type `/sandbox read <path>`, or have the model read it with a `bash` command and a `read` escalation. To change one, type `/sandbox write <path>`, or have the model change it with a `bash` command and a `write` escalation that names it.
+
+Each tool acts on the file its path leads to inside the sandbox. A link that the sandbox cannot follow, such as one inside a hidden folder, leads nowhere for these tools either.
+
+
 ## Settings
 
 Settings go under a `sandbox` key in `~/.pi/agent/settings.json` or a project's `.pi/settings.json`. Pi loads a project's settings only once you trust the project. A field you leave out keeps the default shown here.
@@ -44,12 +74,12 @@ Settings go under a `sandbox` key in `~/.pi/agent/settings.json` or a project's 
 }
 ```
 
-- `"enabled": false` turns the extension off. `bash` is then Pi's own tool, and nothing is sandboxed or reviewed.
+- `"enabled": false` turns the extension off. `bash`, `read`, `write`, and `edit` are then Pi's own tools, and nothing is sandboxed or reviewed.
 - `network` lets every sandboxed command reach the network.
 - `paths` adds path rules to the built-in ones. See [Paths](#paths).
 - `stages` is the review pipeline. A list you set replaces the default one, so repeat the stages you want to keep. See [Stages](#stages).
 
-While the sandbox is on, a wrong setting, including a misspelled key, stops every `bash` call with a message that names it. Run `/reload` after a fix.
+While the sandbox is on, a wrong setting, including a misspelled key, stops every `bash`, `read`, `write`, and `edit` call with a message that names it. Run `/reload` after a fix.
 
 
 ### Paths
@@ -78,8 +108,8 @@ A request passes through the stages in order. Each stage approves it with some a
 
 | Type | What it does |
 |---|---|
-| `sandbox-by-default` | Approves a command with no escalation, to run in the default sandbox. Passes an escalation on. |
-| `rules` | Decides from the command's words, using rules you write. |
+| `sandbox-by-default` | Approves a command with no escalation, to run in the default sandbox. Passes an escalation or a file change on. |
+| `rules` | Decides from a command's words, using rules you write. Passes a file change on. |
 | `model` | Asks a model to approve or deny. |
 | `human` | Asks you. Passes when Pi has no screen to ask on, as in print and JSON modes. |
 
@@ -113,7 +143,7 @@ A line is denied when any command in it matches a deny rule. It is approved when
 
 #### Model stage
 
-Before you enable a model stage, check what its provider will receive. Each review sends the command, the working directory, the access asked and its reason, your `content` rules, the contents of the instruction files in `files`, what earlier stages noted, and the newest part of the session's prompts, tool calls, and results.
+Before you enable a model stage, check what its provider will receive. Each review sends the command or the file change, the working directory, the access asked and its reason, your `content` rules, the contents of the instruction files in `files`, what earlier stages noted, and the newest part of the session's prompts, tool calls, and results.
 
 Put a model stage after `sandbox-by-default` so it reviews escalations only. With the stages below the model decides every escalation, and you are asked only when its review fails and the stage has `"onError": "pass"`. With `"contextOnly": true` you decide every escalation yourself, with the model's verdict shown.
 
@@ -154,7 +184,7 @@ The stage is written for `codex-auto-review`, the model OpenAI's Codex uses for 
 }
 ```
 
-The reviewer reads your prompts, the session's tool calls and results, and the command with its access and reason. It never allows a `critical` risk, and allows a `high` one only when your prompts authorize the command. To run a denied command anyway, tell the model you approve it, and the retry is reviewed again. A critical rating or a rule of yours that forbids the command still holds. A review that fails or takes over 90 seconds fails the stage, and `onError` decides what follows.
+The reviewer reads your prompts, the session's tool calls and results, and the command with its access and reason. A file change reaches it as the file's path and a patch, with no reason from the model. It never allows a `critical` risk, and allows a `high` one only when your prompts authorize the command. To run a denied command anyway, tell the model you approve it, and the retry is reviewed again. A critical rating or a rule of yours that forbids the command still holds. A review that fails or takes over 90 seconds fails the stage, and `onError` decides what follows.
 
 
 ## Commands
@@ -184,13 +214,16 @@ On macOS a missing path is marked `(missing)`.
 
 ## Limits
 
-- Pi's `read`, `write`, and `edit` tools run outside the sandbox, so the model can read and change hidden paths through them.
+- Pi's `grep`, `find`, and `ls` tools run outside the sandbox. They are off unless you turn them on, and with them on the model can list and search hidden paths.
+- Each file operation of `read`, `write`, and `edit` starts a short-lived process, so these tools answer a few tens of milliseconds later than Pi's own.
+- On Linux, when an approved file does not exist yet, the sandbox for that one call opens the nearest existing folder above it. The tool makes only that file and the folders on the way to it.
+- A change too large for a model stage to read whole fails that stage, as an oversized command does.
 - Every command inherits Pi's environment, so a secret held in a variable stays readable.
 - A reviewer can approve an escalation that reads a hidden path. That holds for you, for a model stage, and for an approve rule with `read` access.
 - Deny rules in a `rules` stage are best effort. A command run through `bash -c`, `env`, `xargs`, or a script is not matched.
 - A model stage judges only what it is shown, and text in a tool result can mislead it.
 - On Linux an entry for a missing path is skipped until the path exists, so inside a writable folder a command can create that path and use it freely. On macOS the rule applies regardless. An escalation's `write` path must exist on Linux.
-- On Linux Bubblewrap needs unprivileged user namespaces, which some distributions turn off. Without them every `bash` call fails until you run `/sandbox off` or set `"enabled": false`.
+- On Linux Bubblewrap needs unprivileged user namespaces, which some distributions turn off. Without them every `bash`, `read`, `write`, and `edit` call fails until you run `/sandbox off` or set `"enabled": false`.
 - On Linux a background process a command leaves running is stopped when the command returns. A dev server or watcher that must keep running needs `"full"` access.
 - macOS confinement is weaker than Linux, since Seatbelt allows whatever its profile has no rule for. The profile closes the clipboard, the keychain, `open`, and `osascript` scripts that control other apps, so these need `"full"` access. A tool that keeps its login in the keychain, such as `gh`, runs signed out.
 

@@ -10,5 +10,6 @@
 - [ ] **Trusted remotes for the reviewer.** Telling the reviewer which git remotes the repository had when the session started would let a requested push through without a rule in `content`.
 - [ ] **Seatbelt's denial output on macOS.** Seatbelt writes every denial to the system log with the action and the path. Reading the entries for a command would let the block hint name exactly what was blocked.
 - [ ] **A way to learn what was blocked on Linux.** Bubblewrap reports nothing, so the hint reads the program's own error text. Revisit this with a look at system call tracing and seccomp notifications.
-- [ ] **Support for the other tools.** Pi's `read`, `write`, and `edit` tools run outside the sandbox today. Apply the same access rules to them.
+- [x] **Support for the file tools.** `read`, `write`, and `edit` open files inside the sandbox, and a change outside the writable paths is reviewed for its one file.
+- [ ] **Support for the search tools.** Pi's `grep`, `find`, and `ls` tools run outside the sandbox. `grep` always runs the host's ripgrep, so it needs a way in that the other tools did not.
 - [ ] **Support for T3 Code.** T3 Code starts Pi in RPC mode and asks about tool calls itself, according to the thread's runtime mode. Make the two work together, so that the sandbox's question appears in T3 Code, a command is asked about once, and the runtime mode is taken into account. Nothing here has been run under T3 Code yet.

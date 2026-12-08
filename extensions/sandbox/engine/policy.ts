@@ -118,6 +118,23 @@ export function isProtected(path: string, readOnly: readonly ProtectedPath[]): b
 	);
 }
 
+/**
+ * `policy` with `opened` writable and with `file` no longer kept read-only: for one change to a protected file
+ * that was approved to run with no sandbox, and runs in this one. A protection that can leave out `opened` alone
+ * still holds for everything else it covers. One that cannot is left out whole for the call.
+ */
+export function withoutProtection(policy: SandboxPolicy, file: string, opened: string): SandboxPolicy {
+	return {
+		...policy,
+		paths: [...policy.paths.filter((rule) => rule.path !== opened), { path: opened, mode: "write" }],
+		readOnly: policy.readOnly.flatMap((kept) => {
+			if (!isProtected(file, [kept])) return [kept];
+			const leavesOut = kept.except === undefined && opened !== kept.path && isInside(opened, kept.path);
+			return leavesOut ? [{ ...kept, except: opened }] : [];
+		}),
+	};
+}
+
 /** Expands a leading `~`, resolves a relative path against `cwd`, and resolves symlinks in the part that exists. */
 export function pinPath(path: string, where: { cwd: string; home: string }): PinnedPath {
 	const spelled = resolve(where.cwd, path === "~" || path.startsWith("~/") ? join(where.home, path.slice(1)) : path);
