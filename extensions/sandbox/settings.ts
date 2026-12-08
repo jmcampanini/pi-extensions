@@ -83,11 +83,14 @@ function defaultPaths(): Record<string, PathMode> {
 	};
 }
 
+/** Pins a path as written, unless it names a variable that is not set. */
+type Pin = (path: string) => PinnedPath | { unset: string };
+
 /** Resolves a path the user wrote in the setting `at`, which must not lead through a link a command could replace. */
 type Written = (path: string, at: string) => PathEntry["target"];
 
 /** `path` with each `$NAME` and `${NAME}` replaced from `env`, or the first variable it names that is not set or is empty. */
-function expandVariables(path: string, env: NodeJS.ProcessEnv): { path: string } | { unset: string } {
+function expandVariables(path: string, env: NodeJS.ProcessEnv): PathEntry["target"] {
 	let unset: string | undefined;
 	const expanded = path.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (_, braced: string, bare: string) => {
 		const name = braced ?? bare;
@@ -111,7 +114,6 @@ export function readSandboxSettings(
 	const pin: Pin = (path) => {
 		const expanded = expandVariables(path, env);
 		if ("unset" in expanded) return expanded;
-		// Only a `~` the settings spell means the home folder. One that a variable's value starts with is a name.
 		const tildeFromValue = !path.startsWith("~") && expanded.path.startsWith("~");
 		const pinned = pinPath(tildeFromValue ? `./${expanded.path}` : expanded.path, where);
 		pins.push(pinned);
@@ -157,9 +159,6 @@ export function readSandboxSettings(
 		stages,
 	};
 }
-
-/** Pins a path as written, unless it names a variable that is not set. */
-type Pin = (path: string) => PinnedPath | { unset: string };
 
 /**
  * The default entries, then the user's. Pi has already merged the project's `paths` into the global ones key by

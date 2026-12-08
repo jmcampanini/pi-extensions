@@ -402,7 +402,6 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			);
 		}
 		if ("problem" in settings) return;
-
 		if (notes.length > 0) ctx.ui.notify(notes.join("\n"), "info");
 	});
 
@@ -469,23 +468,15 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		if ("problem" in settings) return "";
 		const absent = (path: string): string =>
 			existsSync(path) ? "" : ON_MACOS ? "missing" : "missing, in force once it exists";
-		const session = (mode: "write" | "read") => (path: string) => ({ mode, path, from: "session", note: absent(path) });
-		const rows = [
-			...settings.entries.map(({ spelling, mode, builtIn, target }) => ({
-				mode,
-				path: spelling,
-				from: builtIn ? "built in" : "settings",
-				note: "unset" in target ? "not set" : absent(target.path),
-			})),
-			...kept.write.map(session("write")),
-			...kept.read.map(session("read")),
-		];
-		return `\nPaths:${listed(
-			rows.map(
-				({ mode, path, from, note }) =>
-					`${mode.padEnd(5)}  ${from.padEnd(8)}  ${path}${note === "" ? "" : `  (${note})`}`,
+		const row = (mode: string, from: string, path: string, note: string): string =>
+			`${mode.padEnd(5)}  ${from.padEnd(8)}  ${path}${note === "" ? "" : `  (${note})`}`;
+		return `\nPaths:${listed([
+			...settings.entries.map(({ spelling, mode, builtIn, target }) =>
+				row(mode, builtIn ? "built in" : "settings", spelling, "unset" in target ? "not set" : absent(target.path)),
 			),
-		)}`;
+			...kept.write.map((path) => row("write", "session", path, absent(path))),
+			...kept.read.map((path) => row("read", "session", path, absent(path))),
+		])}`;
 	};
 
 	const state = (ctx: ExtensionContext): string => {
