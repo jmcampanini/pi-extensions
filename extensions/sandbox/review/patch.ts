@@ -4,11 +4,13 @@ const DELETE = "*** Delete File: ";
 const ADD = "*** Add File: ";
 const EMPTY = "(the file will be empty)";
 
-/** The edit tool's replacements in `path`, as a patch in the format of Codex's apply_patch: one hunk to a replacement. */
+/**
+ * The edit tool's replacements in `path`, as a patch in the format of Codex's apply_patch: one hunk to a replacement.
+ * Old and new text that both end a line show no closing line break. Where only one ends a line, the edit adds or
+ * takes away a line break, which shows as an empty line.
+ */
 export function editPatch(path: string, edits: readonly { oldText: string; newText: string }[]): string {
 	const hunks = edits.flatMap(({ oldText, newText }) => {
-		// Both ending a line says nothing more. One ending a line where the other does not is a line break the
-		// edit adds or takes away, which shows as an empty line.
 		const whole = oldText.endsWith("\n") && newText.endsWith("\n");
 		return ["@@", ...marked("-", oldText, whole), ...marked("+", newText, whole)];
 	});

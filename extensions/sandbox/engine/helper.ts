@@ -194,9 +194,7 @@ function failure(said: string): Error {
 		if (typeof message === "string") {
 			return Object.assign(new FileFailure(message), typeof code === "string" ? { code } : {});
 		}
-	} catch {
-		// Not the helper's own report, so the sandbox or the runtime failed before the helper ran.
-	}
+	} catch {}
 	return new Error(`The sandbox could not run the file operation. ${said.trim() || "It ended with no message."}`);
 }
 

@@ -67,6 +67,9 @@ const CHANGE_GUIDELINE = (tool: string): string =>
  * helper inside the sandbox. The returned function registers the tools for the sandbox being on or off: while it
  * is off the model is shown Pi's own tools, with nothing about a sandbox, and both kinds run a call by the switch.
  * None is active just for being registered, so the user's choice of tools decides as it does for Pi's own.
+ *
+ * Pi draws an edit's diff as soon as the call is whole, from a read of its own that no sandbox holds. The sandboxed
+ * edit tells Pi the call is not whole yet, so Pi draws the diff from the result alone.
  */
 export function fileTools(pi: ExtensionAPI, host: FileToolHost): (on: boolean) => void {
 	const piRead = { ...createReadToolDefinition(process.cwd()), defaultActive: false };
@@ -79,17 +82,9 @@ export function fileTools(pi: ExtensionAPI, host: FileToolHost): (on: boolean) =
 		...piRead,
 		promptGuidelines: [...(piRead.promptGuidelines ?? []), READ_GUIDELINE],
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
-			if (!host.on()) {
-				return createReadToolDefinition(ctx.cwd, readOptions()).execute(toolCallId, params, signal, onUpdate, ctx);
-			}
-			const operations = readOperations(host, { ctx, signal });
-			return createReadToolDefinition(ctx.cwd, { ...readOptions(), operations }).execute(
-				toolCallId,
-				params,
-				signal,
-				onUpdate,
-				ctx,
-			);
+			const sandboxed = host.on() ? { operations: readOperations(host, { ctx, signal }) } : {};
+			const own = createReadToolDefinition(ctx.cwd, { ...readOptions(), ...sandboxed });
+			return own.execute(toolCallId, params, signal, onUpdate, ctx);
 		},
 	});
 
@@ -114,8 +109,6 @@ export function fileTools(pi: ExtensionAPI, host: FileToolHost): (on: boolean) =
 		...(drawEditCall === undefined
 			? {}
 			: {
-					// Pi draws a diff as soon as the call is whole, from a read of its own that no sandbox holds.
-					// Told the call is not whole yet, it draws the diff from the result alone.
 					renderCall: (...[args, theme, context]: Parameters<typeof drawEditCall>) =>
 						drawEditCall(args, theme, { ...context, argsComplete: false }),
 				}),
@@ -142,7 +135,8 @@ export function fileTools(pi: ExtensionAPI, host: FileToolHost): (on: boolean) =
 	};
 }
 
-function progressOn<Details>(
+/** Shows the user `message` as the call's progress. */
+export function progressOn<Details>(
 	onUpdate:
 		| ((partial: { content: { type: "text"; text: string }[]; details: Details | undefined }) => void)
 		| undefined,
@@ -177,11 +171,14 @@ function refuseHidden(path: string, tool: "read" | "write" | "edit", { where, by
 	}
 }
 
-/** Throws, for the model to read, when `file` is there and is nothing a change can be made to. */
+/**
+ * Throws, for the model to read, when `file` is there and is nothing a change can be made to. An edit takes a
+ * regular file only, since it reads what it changes to its end, which a pipe or a device may never reach, or gives
+ * only once.
+ */
 function refuseNoFile(file: string, tool: "write" | "edit"): void {
 	const stats = statSync(file, { throwIfNoEntry: false });
 	if (stats?.isDirectory()) throw new Error(`${file} is a folder, and ${tool} changes files only.`);
-	// An edit reads what it changes to its end, which a pipe or a device may never reach, or gives only once.
 	if (tool === "edit" && stats !== undefined && !stats.isFile()) {
 		throw new Error(`${file} is not a regular file, and edit changes regular files only.`);
 	}
@@ -218,7 +215,10 @@ function readOperations(host: FileToolHost, { ctx, signal }: Pick<Call, "ctx" | 
  *
  * The file is looked at and read in that same sandbox. Only the write may need more, and it is where the policy
  * is asked and a change beyond the sandbox is reviewed. By then Pi has matched an edit against the file, so
- * nobody is asked about a change that cannot be made.
+ * nobody is asked about a change that cannot be made. A file the user chose in the review to keep open is kept only
+ * once the change is written, since what is at the path when a change fails may not be the file the user was asked
+ * about. Pi asks to make the file's folder before it names the file, so that does nothing, and the helper makes the
+ * folders as it makes the file, in one sandbox.
  */
 function changeOperations(
 	host: FileToolHost,
@@ -237,8 +237,6 @@ function changeOperations(
 		runHelper(sandbox.launch(helperProgram(operation, file), policy), input, call.signal);
 	let note: string | undefined;
 	let refusal: Error | undefined;
-	// The user's choice to keep the file open, made in the review. It is kept only once the change is made, since
-	// what is at the path when a change fails may not be the file the user was asked about.
 	let keepOnceWritten: (() => string) | undefined;
 
 	const find = async (path: string): Promise<string> => {
@@ -262,9 +260,13 @@ function changeOperations(
 			throw error;
 		});
 
-	/** The sandbox the file may be written in, with the review that takes when the sandbox does not give it. */
+	/**
+	 * The sandbox the file may be written in, with the review that takes when the sandbox does not give it. What the
+	 * sandbox opens is worked out at each launch, since a file that was there before a review can be gone after it.
+	 * An edit was worked out from the file as it read before the review, which can take a person a while, so it is
+	 * written only while the file still reads that way.
+	 */
 	const policyToWrite = async (file: string, read?: Buffer): Promise<SandboxPolicy> => {
-		// Asked for at each launch, since a file that was there before a review can be gone after it.
 		const opened = (): string => (existsSync(file) ? file : openedToCreate(file));
 		const keptReadOnly = isProtected(file, bySettings.readOnly);
 		if (!keptReadOnly && modeAt(bySettings.paths, file) === "write") {
@@ -285,18 +287,19 @@ function changeOperations(
 			call,
 		);
 		keepOnceWritten = approved.keep;
-		// An edit was worked out from the file as it read before the review, which can take a person a while.
 		if (read !== undefined) {
 			const now = await readNow(file);
-			if (!now?.equals(read)) {
-				const changed =
-					now === undefined
-						? `${file} could not be read again after this edit was reviewed, so nothing was written. Check what is there now before changing it again.`
-						: `${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.`;
-				throw new Error(changed);
+			if (now === undefined) {
+				throw new Error(
+					`${file} could not be read again after this edit was reviewed, so nothing was written. Check what is there now before changing it again.`,
+				);
+			}
+			if (!now.equals(read)) {
+				throw new Error(
+					`${file} changed while this edit was reviewed, so nothing was written. Read it and send the edit again.`,
+				);
 			}
 		}
-		// A change approved to run with no sandbox still runs in one, opened no further than the file's protection.
 		if (approved.access === "full") return withoutProtection(unescalated(), file, opened());
 		return host.policyWith(settings, withWrite(approved.access, opened()), where);
 	};
@@ -325,8 +328,6 @@ function changeOperations(
 			writeFile: async (path, content) => writeTo("write", await fileAt(path), content, read),
 		},
 		write: {
-			// Pi asks for the folder before it names the file. The helper makes the folder as it makes the file,
-			// in one sandbox.
 			mkdir: async () => {},
 			writeFile: async (path, content) => writeTo("create", await fileAt(path), content),
 		},

@@ -15,7 +15,7 @@ import {
 import { type Static, Type } from "typebox";
 import { type Engine, findEngine, inShell } from "./engine/engine.ts";
 import { takesInProc } from "./engine/linux/bubblewrap.ts";
-import { type Call, fileTools, type Ready } from "./files.ts";
+import { type Call, fileTools, progressOn, type Ready } from "./files.ts";
 import { sandboxBlockHint } from "./hint.ts";
 import type { SpecificAccess } from "./access.ts";
 import {
@@ -329,11 +329,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			const decision = await decide(
 				{ id: randomUUID(), toolCallId, tool: "bash", command, cwd: ctx.cwd, escalation: asked },
 				settings,
-				{
-					ctx,
-					signal,
-					progress: (message) => onUpdate?.({ content: [{ type: "text", text: message }], details: undefined }),
-				},
+				{ ctx, signal, progress: progressOn(onUpdate) },
 			);
 			if (decision.access === "full") {
 				return bashWithoutSandbox(pi, ctx.cwd).execute(toolCallId, call, signal, onUpdate, ctx);

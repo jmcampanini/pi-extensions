@@ -7,25 +7,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
 import { helperProgram } from "./helper.ts";
 
-it("leaves a file as it was when the write is stopped before all of the new content has come", async () => {
-	const folder = mkdtempSync(join(tmpdir(), "sandbox-helper-"));
-	try {
-		const target = join(folder, "notes.txt");
-		writeFileSync(target, "old\n");
-		const [program, ...args] = helperProgram("write", target);
-
-		const helper = spawn(program!, args, { stdio: ["pipe", "ignore", "ignore"], env: { BUN_BE_BUN: "1" } });
-		helper.stdin.write("half of the new");
-		await sleep(500);
-		helper.kill("SIGKILL");
-		await once(helper, "close");
-
-		expect(readFileSync(target, "utf8")).toBe("old\n");
-	} finally {
-		rmSync(folder, { recursive: true, force: true });
-	}
-});
-
 const folders: string[] = [];
 afterEach(() => {
 	for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
@@ -37,6 +18,20 @@ function scratch(): string {
 	folders.push(folder);
 	return folder;
 }
+
+it("leaves a file as it was when the write is stopped before all of the new content has come", async () => {
+	const target = join(scratch(), "notes.txt");
+	writeFileSync(target, "old\n");
+	const [program, ...args] = helperProgram("write", target);
+
+	const helper = spawn(program!, args, { stdio: ["pipe", "ignore", "ignore"], env: { BUN_BE_BUN: "1" } });
+	helper.stdin.write("half of the new");
+	await sleep(500);
+	helper.kill("SIGKILL");
+	await once(helper, "close");
+
+	expect(readFileSync(target, "utf8")).toBe("old\n");
+});
 
 /**
  * Runs the helper outside any sandbox, with `preload` loaded first when given, and resolves to what it reported,
@@ -64,11 +59,9 @@ async function run(
 it("makes the file when another write makes a missing folder on the way between looking for it and making it", async () => {
 	const folder = scratch();
 	const file = join(folder, "shared/deep/notes.txt");
-	// Stands in for the other write: the first time the helper finds `shared` missing, the folder is made before
-	// the helper goes on to make it.
-	const preload = join(folder, "other-write.cjs");
+	const otherWrite = join(folder, "other-write.cjs");
 	writeFileSync(
-		preload,
+		otherWrite,
 		`const fs = require("node:fs");
 const lstatSync = fs.lstatSync;
 let made = false;
@@ -83,7 +76,7 @@ fs.lstatSync = (name, options) => {
 `,
 	);
 
-	const reported = await run("create", file, "made\n", preload);
+	const reported = await run("create", file, "made\n", otherWrite);
 
 	expect(reported).toBeUndefined();
 	expect(readFileSync(file, "utf8")).toBe("made\n");
