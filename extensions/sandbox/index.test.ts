@@ -1827,7 +1827,10 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 				tool === "write"
 					? test.file("write", { path: file, content: "approved\n" })
 					: test.file("edit", { path: file, edits: [{ oldText: "old", newText: "approved" }] }),
-			).rejects.toThrow(/ELOOP: a link now stands on the way to the file/);
+			).rejects.toHaveProperty(
+				"message",
+				`ELOOP: a link now stands on the way to ${file}, where none did when the path was checked, so nothing was written. Check where the path leads now before writing again.`,
+			);
 
 			expect(existsSync(behind) ? readFileSync(behind, "utf8") : undefined).toBe(theirs);
 			expect(readFileSync(join(outside, "asked-before/deep/notes.txt"), "utf8")).toBe("old\n");
