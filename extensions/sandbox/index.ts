@@ -41,7 +41,6 @@ import { type Escalation, PIPELINE, review } from "./review/review.ts";
 import { run } from "./engine/run.ts";
 import {
 	DEFAULT_INSTRUCTION_FILE,
-	missingPaths,
 	type ModelStageSettings,
 	readSandboxSettings,
 	type SandboxSettings,
@@ -80,7 +79,7 @@ const REVIEW_FAILED =
 const ON_MACOS = process.platform === "darwin";
 
 const SANDBOX_DESCRIPTION = [
-	`Commands run inside a sandbox. Unless the user's settings say otherwise, a sandboxed command has no network access, can write only inside the working directory, the repository's git folder, and ${ON_MACOS ? "/tmp and $TMPDIR" : "/tmp"}, and cannot read some credential files and folders.`,
+	`Commands run inside a sandbox. Unless the user's settings say otherwise, a sandboxed command has no network access, can write only inside the working directory, the repository's git folder, /tmp, and $TMPDIR, and cannot read the paths those settings hide.`,
 	`To run a command the sandbox would block, send \`escalation\` with a \`reason\` and the \`access\` it needs. Ask for specific access where you can: \`network\`, \`write\` paths, and \`read\` paths${ON_MACOS ? "" : ", where every write path must already exist"}. Ask for "full" only when the command cannot work inside a sandbox at all.`,
 	"The git folder's `config` and `hooks` and the project's `.pi` folder can be written only with \"full\".",
 	...(ON_MACOS
@@ -195,7 +194,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		description: `${piBash.description} ${SANDBOX_DESCRIPTION}`,
 		promptGuidelines: [
 			...(piBash.promptGuidelines ?? []),
-			"Any bash command may be sent without `escalation`: the sandbox blocks only what it must, and the error usually says so. Reading files outside the working directory needs no escalation. An `escalation` is never required before a first try. Sending one up front saves a failed try when the command plainly needs the network or writes outside the working directory and /tmp. Otherwise add it after the sandbox blocked the command.",
+			"Any bash command may be sent without `escalation`: the sandbox blocks only what it must, and the error usually says so. Reading files outside the working directory needs no escalation. An `escalation` is never required before a first try. Sending one up front saves a failed try when the command plainly needs the network or writes outside the working directory, /tmp, and $TMPDIR. Otherwise add it after the sandbox blocked the command.",
 		],
 		parameters,
 		async execute(toolCallId, { command, timeout, escalation }, signal, onUpdate, ctx) {
@@ -220,11 +219,10 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 				tell(ctx, HOST_PROC, "info");
 			}
 
-			const byDefault = sandbox.applied(bySettings);
-			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, byDefault);
+			const asked = escalation === undefined ? null : resolveEscalation(escalation, where, bySettings);
 			if (asked !== null && asked.access !== "full") {
 				for (const path of asked.access.write) {
-					const problem = whyNotWritable(path, byDefault.readOnly, sandbox);
+					const problem = whyNotWritable(path, bySettings.readOnly, sandbox);
 					if (problem === "missing") {
 						throw new Error(
 							`The write path ${path} does not exist, and the sandbox can open only paths that do. Ask for a folder that exists.`,
@@ -405,14 +403,6 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		}
 		if ("problem" in settings) return;
 
-		const missing = missingPaths(pi.getSettings() as Record<string, unknown>, placeOf(ctx));
-		if (missing.length > 0) {
-			notes.push(
-				`These sandbox.paths entries name a path that does not exist, so check their spelling:${listed(missing)}${
-					process.platform === "linux" ? "\nThe sandbox skips such an entry until the path exists." : ""
-				}`,
-			);
-		}
 		if (notes.length > 0) ctx.ui.notify(notes.join("\n"), "info");
 	});
 
@@ -437,43 +427,74 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		return { found, ...(refused === undefined ? {} : { refused }) };
 	};
 
-	/** Says whether the sandbox is on, and when it is on with nothing able to run, says that too. */
-	const report = (ctx: ExtensionContext, whenFine: string): void => {
+	/**
+	 * Says whether the sandbox is on, and when it is on with nothing able to run, says that too. `rules` follows
+	 * the reason a sandbox that the settings allow cannot run.
+	 */
+	const report = (ctx: ExtensionContext, whenFine: string, rules = ""): void => {
 		const settings = on ? settingsFor(ctx) : undefined;
 		const now = sandboxNow(ctx);
 		if (settings !== undefined && "problem" in settings) {
 			ctx.ui.notify(`The sandbox is on. Nothing runs, because ${settings.problem}`, "error");
 		} else if (now !== undefined && "problem" in now.found) {
-			ctx.ui.notify(`The sandbox is on. Nothing runs, because the sandbox cannot start. ${now.found.problem}`, "error");
+			ctx.ui.notify(
+				`The sandbox is on. Nothing runs, because the sandbox cannot start. ${now.found.problem}${rules}`,
+				"error",
+			);
 		} else if (now?.refused !== undefined) {
-			ctx.ui.notify(`The sandbox is on. Nothing runs, because ${now.refused}`, "error");
+			ctx.ui.notify(`The sandbox is on. Nothing runs, because ${now.refused}${rules}`, "error");
 		} else {
 			ctx.ui.notify(whenFine, "info");
 		}
 	};
 
-	/** What the session added on top of the settings, as text that follows the state of the switch. */
-	const sessionAdded = (): string =>
+	/** The network where it differs from the default, as text that follows the state of the switch. */
+	const networkNote = (ctx: ExtensionContext): string => {
+		if (sessionNetwork !== undefined) return ` The network is ${sessionNetwork ? "on" : "off"} for this session.`;
+		const settings = settingsFor(ctx);
+		return !("problem" in settings) && settings.network ? " The network is on, as the settings say." : "";
+	};
+
+	/** What a sandboxed command has beyond the defaults while the sandbox is on: the network and what the session added. */
+	const beyondDefaults = (ctx: ExtensionContext): string =>
 		[
-			...(sessionNetwork === undefined ? [] : [` The network is ${sessionNetwork ? "on" : "off"} for this session.`]),
+			networkNote(ctx),
 			...(kept.write.length > 0 ? [`\nThis session can also write:${listed(kept.write)}`] : []),
 			...(kept.read.length > 0 ? [`\nThis session can also read:${listed(kept.read)}`] : []),
 		].join("");
 
-	/** What a sandboxed command has beyond the defaults while the sandbox is on: the network and what the session added. */
-	const beyondDefaults = (ctx: ExtensionContext): string => {
+	/** Every path rule, one to a line: the settings' entries as they were written, then what the session opened. */
+	const pathRules = (ctx: ExtensionContext): string => {
 		const settings = settingsFor(ctx);
-		const bySettings = sessionNetwork === undefined && !("problem" in settings) && settings.network;
-		return `${bySettings ? " The network is on, as the settings say." : ""}${sessionAdded()}`;
+		if ("problem" in settings) return "";
+		const absent = (path: string): string =>
+			existsSync(path) ? "" : ON_MACOS ? "missing" : "missing, in force once it exists";
+		const session = (mode: "write" | "read") => (path: string) => ({ mode, path, from: "session", note: absent(path) });
+		const rows = [
+			...settings.entries.map(({ spelling, mode, builtIn, target }) => ({
+				mode,
+				path: spelling,
+				from: builtIn ? "built in" : "settings",
+				note: "unset" in target ? "not set" : absent(target.path),
+			})),
+			...kept.write.map(session("write")),
+			...kept.read.map(session("read")),
+		];
+		return `\nPaths:${listed(
+			rows.map(
+				({ mode, path, from, note }) =>
+					`${mode.padEnd(5)}  ${from.padEnd(8)}  ${path}${note === "" ? "" : `  (${note})`}`,
+			),
+		)}`;
 	};
 
 	const state = (ctx: ExtensionContext): string => {
-		const beyond = beyondDefaults(ctx);
+		const held = `${networkNote(ctx)}${pathRules(ctx)}`;
 		const found = sandboxNow(ctx)?.found;
 		const hostProc = found !== undefined && !("problem" in found) && found.proc === "inherited";
 		if (hostProc) saidHostProc = true;
-		if (on) return `The sandbox is on. /sandbox off switches it.${hostProc ? ` ${HOST_PROC}` : ""}${beyond}`;
-		return `The sandbox is off. /sandbox on switches it.${beyond === "" ? "" : ` This holds once it is on again.${beyond}`}`;
+		if (on) return `The sandbox is on. /sandbox off switches it.${hostProc ? ` ${HOST_PROC}` : ""}${held}`;
+		return `The sandbox is off. /sandbox on switches it.${held === "" ? "" : ` This holds once it is on again.${held}`}`;
 	};
 
 	const whileOff = (): string => (on ? "" : " The sandbox is off now, so this counts once it is on again.");
@@ -586,7 +607,7 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 			const [, typed = "", rest = ""] = /^(\S*)\s*(.*)$/s.exec(args.trim()) ?? [];
 			const word = typed.toLowerCase();
 			if (word === "") {
-				report(ctx, state(ctx));
+				report(ctx, state(ctx), pathRules(ctx));
 			} else if (word === "write" || word === "read") {
 				openPath(word, unquoted(rest), ctx);
 			} else if (word === "network") {

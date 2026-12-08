@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { chooseProcMount, type PathKind, planBubblewrap, type ProcMount } from "./linux/bubblewrap.ts";
 import { isInside, type SandboxPolicy } from "./policy.ts";
@@ -20,8 +19,6 @@ export interface Launch {
 }
 
 export interface Engine {
-	/** The policy with what this machine's sandbox adds to it by itself. `launch` adds the same. */
-	applied(policy: SandboxPolicy): SandboxPolicy;
 	/** How to run `command` under `shellPath`, or Pi's default shell, inside a sandbox with the reach `policy` describes. */
 	launch(command: string, policy: SandboxPolicy, shellPath?: string): Launch;
 	/** On Linux, where the sandbox's /proc comes from. */
@@ -36,13 +33,10 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 	if (process.platform === "darwin") {
 		if (kindOf(SEATBELT) !== "file")
 			return { problem: `${SEATBELT} is missing, and macOS commands are sandboxed with it.` };
-		// macOS gives each user a temp folder outside /tmp, and mktemp and most tools use it.
-		const temp = realpathSync(tmpdir());
 		return {
-			applied: (policy) => withWritable(policy, temp),
 			launch: (command, policy, shellPath) => ({
 				file: SEATBELT,
-				args: ["-p", seatbeltProfile(withWritable(policy, temp)), ...inShell(command, shellPath)],
+				args: ["-p", seatbeltProfile(policy), ...inShell(command, shellPath)],
 				inputs: [],
 				cleanUp: () => {},
 			}),
@@ -88,7 +82,6 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 
 	return {
 		proc,
-		applied: (policy) => policy,
 		launch: (command, policy, shellPath) => {
 			const { args, leftovers } = plan(policy, proc);
 			return {
@@ -108,12 +101,6 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 			};
 		},
 	};
-}
-
-/** The policy with `path` writable, unless a rule of the policy already says what a command may do there. */
-function withWritable(policy: SandboxPolicy, path: string): SandboxPolicy {
-	if (policy.paths.some((rule) => isInside(path, rule.path))) return policy;
-	return { ...policy, paths: [{ path, mode: "write" }, ...policy.paths] };
 }
 
 function inShell(command: string, shellPath: string | undefined): string[] {
