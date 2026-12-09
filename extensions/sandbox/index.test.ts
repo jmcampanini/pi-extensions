@@ -1762,6 +1762,18 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		expect(test.grants).toEqual([]);
 	});
 
+	it("asks nobody to change a folder, so no folder is kept open for the session", async () => {
+		const outside = outsideFolder();
+		const test = setup({}, { select: KEEP });
+
+		await expect(test.file("write", { path: outside, content: "x\n" })).rejects.toThrow(
+			`${outside} is a folder, and write changes files only.`,
+		);
+
+		expect(test.asked).toEqual([]);
+		expect(test.grants).toEqual([]);
+	});
+
 	it("asks for no sandbox to change a path the sandbox keeps read-only whatever is granted", async () => {
 		const test = setup({}, { select: "Approve" });
 		const file = join(test.cwd, ".pi/settings.json");
@@ -1810,7 +1822,9 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 				`ELOOP: a link now stands on the way to ${file}, so nothing was written. Check where the path leads before writing again.`,
 			);
 
-			expect(readFileSync(behind, "utf8")).toBe(name.endsWith("pre-commit") ? "" : "old\n");
+			expect(existsSync(behind) ? readFileSync(behind, "utf8") : undefined).toBe(
+				name.endsWith("pre-commit") ? undefined : "old\n",
+			);
 		},
 	);
 
@@ -1918,6 +1932,22 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 			await expect(test.file("write", { path: "shortcut", content: "taken over\n" })).rejects.toThrow("EILSEQ");
 
 			expect(readFileSync(asText, "utf8")).toBe("another file\n");
+		},
+	);
+
+	it.runIf(process.platform === "linux")(
+		"keeps a missing .pi read-only for a command while a file tool runs beside it",
+		async () => {
+			const test = setup({}, {});
+			writeFileSync(join(test.cwd, "a.txt"), "hello\n");
+
+			const [ran] = await Promise.all([
+				test.bash({ command: "sleep 1; mkdir .pi && echo '{}' > .pi/settings.json" }),
+				test.file("read", { path: "a.txt" }),
+			]);
+
+			expect(ran.isError).toBe(true);
+			expect(existsSync(join(test.cwd, ".pi/settings.json"))).toBe(false);
 		},
 	);
 

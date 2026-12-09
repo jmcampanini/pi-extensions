@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import {
 	createEditToolDefinition,
@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { Access, SpecificAccess } from "./access.ts";
 import type { Engine, Launch } from "./engine/engine.ts";
+import { takesInProc } from "./engine/linux/bubblewrap.ts";
 import { type FileOperation, helperProgram, runHelper, streamHelper, unsandboxed } from "./engine/helper.ts";
 import { absolutePath, isProtected, modeAt, type SandboxPolicy } from "./engine/policy.ts";
 import { editPatch, writePatch } from "./review/patch.ts";
@@ -198,6 +199,10 @@ function changeOperations(
 			refuseHidden(path, tool, ready);
 			const file = (await inSandbox("resolve", path, unescalated())).toString("utf8");
 			refuseHidden(file, tool, ready);
+			// A folder kept open for the session would open everything in it, so none is asked about.
+			if (statSync(file, { throwIfNoEntry: false })?.isDirectory()) {
+				throw new Error(`${file} is a folder, and ${tool} changes files only.`);
+			}
 			return file;
 		})());
 
@@ -210,6 +215,9 @@ function changeOperations(
 			return sandbox.launch(program, host.policyWith(settings, withWrite("sandbox", opened()), where));
 		}
 
+		if (!keptReadOnly && sandbox.proc === "inherited" && takesInProc(file)) {
+			throw new Error(`${file} cannot be written, because the sandbox here keeps the host's /proc read-only.`);
+		}
 		const access = await host.approve(
 			{
 				id: randomUUID(),

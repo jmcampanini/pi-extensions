@@ -231,7 +231,8 @@ The sandbox works in a Pi thread of [T3 Code](https://t3.gg/code). Before you us
 - Each file operation of `read`, `write`, and `edit` starts a short-lived process, so these tools answer a few tens of milliseconds later than Pi's own.
 - On Linux, when an approved file does not exist yet, the sandbox for that one call opens the nearest existing folder above it. The tool makes only that file and the folders on the way to it.
 - Pi tells whether a file is an image from its first bytes, which it reads outside the sandbox once the sandbox has let the file be opened.
-- When a folder on the way becomes a link during a review, nothing is written, but the folders and an empty file may already have been made where the link leads.
+- When a folder on the way becomes a link during a review, nothing is written, but folders on the way to a new file may already have been made where the link leads.
+- On Linux the file tools run Pi's own program inside the sandbox, so they fail when a `deny` path holds it.
 - A change too large for a model stage to read whole fails that stage, as an oversized command does.
 - Every command inherits Pi's environment, so a secret held in a variable stays readable.
 - A reviewer can approve an escalation that reads a hidden path. That holds for you, for a model stage, and for an approve rule with `read` access.

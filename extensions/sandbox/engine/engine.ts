@@ -87,16 +87,27 @@ export function findEngine(writable: readonly string[]): Engine | { problem: str
 		};
 	}
 
+	// A placeholder one launch left can hold up the protection of another that is still running, so the
+	// placeholders are removed only once no launch is running.
+	let running = 0;
+	const left: ReturnType<typeof planBubblewrap>["leftovers"] = [];
 	return {
 		proc,
 		launch: (argv, policy) => {
 			const { args, leftovers } = plan(policy, proc);
+			running += 1;
+			let cleaned = false;
 			return {
 				file: bubblewrap,
 				args: ["--seccomp", "3", ...args, "--", ...argv],
 				inputs: [filter],
 				cleanUp: () => {
-					for (const { path, kind } of leftovers) {
+					if (cleaned) return;
+					cleaned = true;
+					running -= 1;
+					left.push(...leftovers);
+					if (running > 0) return;
+					for (const { path, kind } of left.splice(0)) {
 						try {
 							if (kind === "folder") rmdirSync(path);
 							else if (statSync(path).size === 0) unlinkSync(path);

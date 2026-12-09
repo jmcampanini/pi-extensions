@@ -79,7 +79,7 @@ function plannedAction(request: ReviewRequest): string {
 					cwd: request.cwd,
 					tool: "bash",
 				}
-			: { tool: "apply_patch", cwd: request.cwd, files: [request.path], patch: request.patch };
+			: { access: request.access, tool: "apply_patch", cwd: request.cwd, files: [request.path], patch: request.patch };
 	return [
 		"The coding agent has requested the following action:",
 		">>> APPROVAL REQUEST START",

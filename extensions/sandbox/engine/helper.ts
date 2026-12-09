@@ -16,9 +16,9 @@ export type FileOperation = "resolve" | "access-read" | "read" | "write";
  * not exist yet keeps its name under the folder that does. A name that is not UTF-8 is refused, since as text it
  * would name another file.
  *
- * `write` is given a file `resolve` found. It opens the file without following a link, then checks that the path
- * still leads to the file it opened, so a link put on the way during a review gets no content. It empties the file
- * only after that check and once all of the new content has come.
+ * `write` is given a file `resolve` found. It makes the file's folder its working directory and checks that the
+ * kernel names it as that folder, so a link put on the way during a review gets nothing written through it. It then
+ * opens the file there by name without following a link, once all of the new content has come.
  */
 const SCRIPT = `
 const fs = require("node:fs");
@@ -49,16 +49,22 @@ const run = async () => {
 	if (operation === "access-read") fs.accessSync(path, fs.constants.R_OK);
 	if (operation === "write") {
 		const content = await input();
-		fs.mkdirSync(dirname(path), { recursive: true });
-		const { O_WRONLY, O_CREAT, O_NOFOLLOW } = fs.constants;
-		const descriptor = fs.openSync(path, O_WRONLY | O_CREAT | O_NOFOLLOW, 0o666);
-		const opened = fs.fstatSync(descriptor);
-		const there = fs.statSync(path);
-		if (fs.realpathSync.native(path) !== path || opened.dev !== there.dev || opened.ino !== there.ino) {
+		const folder = dirname(path);
+		fs.mkdirSync(folder, { recursive: true });
+		process.chdir(folder);
+		if (process.cwd() !== folder) {
 			const message = "ELOOP: a link now stands on the way to " + path + ", so nothing was written. Check where the path leads before writing again.";
 			throw Object.assign(new Error(message), { code: "ELOOP" });
 		}
-		fs.ftruncateSync(descriptor);
+		const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
+		const name = basename(path);
+		let descriptor;
+		try {
+			descriptor = fs.openSync(name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o666);
+		} catch (error) {
+			if (typeof error.message === "string") error.message = error.message.replace("'" + name + "'", () => "'" + path + "'");
+			throw error;
+		}
 		fs.writeFileSync(descriptor, content);
 		fs.closeSync(descriptor);
 	}
