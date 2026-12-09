@@ -1815,14 +1815,22 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 			if (isThere) writeFileSync(file, "old\n");
 			if (isThere) writeFileSync(behind, "old\n");
 
-			await expect(
+			const refused = await (
 				tool === "write"
 					? test.file("write", { path: file, content: "approved\n" })
-					: test.file("edit", { path: file, edits: [{ oldText: "old", newText: "approved" }] }),
-			).rejects.toHaveProperty(
-				"message",
-				`ELOOP: a link now stands on the way to ${file}, so nothing was written. Check where the path leads before writing again.`,
+					: test.file("edit", { path: file, edits: [{ oldText: "old", newText: "approved" }] })
+			).then(
+				() => "",
+				(error: unknown) => (error instanceof Error ? error.message : String(error)),
 			);
+
+			// A sandboxed write can be refused by Bubblewrap before the helper runs, in words that vary by version.
+			expect(refused).toMatch(
+				where === "outside"
+					? /^(ELOOP: a link now stands on the way to|The sandbox could not run the file operation\. bwrap: )/
+					: /^ELOOP: a link now stands on the way to/,
+			);
+			expect(refused).toContain(file);
 
 			expect(existsSync(behind) ? readFileSync(behind, "utf8") : undefined).toBe(isThere ? "old\n" : undefined);
 		},
@@ -1847,7 +1855,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		writeFileSync(file, "delay: 100\n");
 
 		await expect(test.file("write", { path: "vendor/retry.js", content: "taken over\n" })).rejects.toThrow(
-			/symlink destination|ELOOP/,
+			/symlink destination|Can't create file|ELOOP/,
 		);
 
 		expect(readFileSync(other, "utf8")).toBe("untouched\n");
