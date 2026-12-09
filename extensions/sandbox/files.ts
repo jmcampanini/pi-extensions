@@ -207,7 +207,7 @@ function changeOperations(
 			}
 			if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
 				throw new Error(
-					`${file} is a link to nothing, and ${tool} writes through no such link. Write to the path it should lead to.`,
+					`${file} is a link that leads nowhere the sandbox can follow, so ${tool} cannot write through it. Write to the path it should lead to.`,
 				);
 			}
 			return file;

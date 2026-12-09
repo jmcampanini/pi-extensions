@@ -53,7 +53,7 @@ A change to the project's `.pi` folder or to git's `hooks` or `config` asks to r
 
 A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. `/sandbox read <path>` or `/sandbox write <path>` opens one for the session. For a file still to be made, name a folder above it that exists.
 
-Each tool acts on the file its path leads to inside the sandbox. A link that the sandbox cannot follow, such as one inside a hidden folder, leads nowhere for these tools either. A write through a link to nothing is refused before anyone is asked, and a write whose path a link changed during its review is refused.
+Each tool acts on the file its path leads to inside the sandbox. A link that the sandbox cannot follow, such as one inside a hidden folder, leads nowhere for these tools either. A write through a link that leads nowhere the sandbox can follow is refused before anyone is asked, and a write whose path a link changed during its review is refused.
 
 
 ## Settings
