@@ -53,6 +53,13 @@ it("leaves a file as it was when the write is stopped before all of the new cont
 	expect(readFileSync(target, "utf8")).toBe("old\n");
 });
 
+it("makes the folders on the way to a new file", async () => {
+	const file = join(scratch(), "a/b/notes.txt");
+
+	expect(await write(file, "new\n")).toBeUndefined();
+	expect(readFileSync(file, "utf8")).toBe("new\n");
+});
+
 it.each(["config", "missing"])(
 	"writes nothing through a folder that became a link, to a file that is %s",
 	async (name) => {
