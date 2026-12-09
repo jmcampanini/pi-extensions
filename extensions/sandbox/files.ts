@@ -205,9 +205,17 @@ function changeOperations(
 			if (statSync(file, { throwIfNoEntry: false })?.isDirectory()) {
 				throw new Error(`${file} is a folder, and ${tool} changes files only.`);
 			}
-			if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+			// The sandbox followed every link it could, so a link left on the path is one it cannot follow.
+			const linkOn = (path: string): string | undefined =>
+				lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true
+					? path
+					: dirname(path) === path
+						? undefined
+						: linkOn(dirname(path));
+			const link = linkOn(file);
+			if (link !== undefined) {
 				throw new Error(
-					`${file} is a link that leads nowhere the sandbox can follow, so ${tool} cannot write through it. Write to the path it should lead to.`,
+					`${link} is a link that leads nowhere the sandbox can follow, so ${tool} cannot write through it. Write to the path it should lead to.`,
 				);
 			}
 			return file;

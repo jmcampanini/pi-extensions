@@ -1902,6 +1902,19 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		expect(existsSync(join(test.cwd, "made.txt"))).toBe(false);
 	});
 
+	it("asks nobody about a write under a link to nothing", async () => {
+		const outside = outsideFolder();
+		const test = setup({}, { select: KEEP });
+		symlinkSync(join(outside, "gone"), join(outside, "alias"));
+
+		await expect(test.file("write", { path: join(outside, "alias/report.txt"), content: "x\n" })).rejects.toThrow(
+			`${join(outside, "alias")} is a link that leads nowhere the sandbox can follow`,
+		);
+
+		expect(test.asked).toEqual([]);
+		expect(test.grants).toEqual([]);
+	});
+
 	it("finds no file where the filesystem finds none, past a link to a folder and back out", async () => {
 		const outside = outsideFolder();
 		mkdirSync(join(outside, "real/inner"), { recursive: true });
