@@ -1607,7 +1607,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	const hidden = (path: string, tool: string): string =>
 		tool === "read"
 			? `${path} is hidden by the user's sandbox settings, so read cannot open it. Only the user can open it to read, by typing /sandbox read with the path.`
-			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. Only the user can open it to ${tool}, by typing /sandbox write with the path, or with a folder above it when the file is still to be made.`;
+			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. Only the user can open it to ${tool}, by typing /sandbox write with the path${tool === "write" ? ", or with a folder above it that exists when the file is still to be made" : ""}.`;
 	const KEEP = "Approve, and keep the paths for this session";
 
 	it("reads, writes, and edits in the project as Pi's own tools do, and asks nobody", async () => {

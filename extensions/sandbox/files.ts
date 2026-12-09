@@ -145,7 +145,9 @@ function refuseHidden(path: string, tool: "read" | "write" | "edit", { where, by
 		const [verb, mode, missing] =
 			tool === "read"
 				? ["open", "read", ""]
-				: ["change", "write", ", or with a folder above it when the file is still to be made"];
+				: tool === "edit"
+					? ["change", "write", ""]
+					: ["change", "write", ", or with a folder above it that exists when the file is still to be made"];
 		throw new Error(
 			`${place} is hidden by the user's sandbox settings, so ${tool} cannot ${verb} it. Only the user can open it to ${tool}, by typing /sandbox ${mode} with the path${missing}.`,
 		);
