@@ -6,13 +6,20 @@ export interface Escalation {
 	access: "full" | SpecificAccess;
 }
 
-/** One bash call waiting for a decision. Stages read it and never change it. */
-export interface ReviewRequest {
-	id: string;
-	toolCallId: string;
-	command: string;
-	cwd: string;
-	escalation: Escalation | null;
+/**
+ * One tool call waiting for a decision. Stages read it and never change it. Every bash call is reviewed, with
+ * what the model asked for, if anything. A file tool's call is reviewed only when it needs more than the sandbox
+ * gives, and then the access it needs is known from the file it names.
+ */
+export type ReviewRequest = { id: string; toolCallId: string; cwd: string } & (
+	| { tool: "bash"; command: string; escalation: Escalation | null }
+	/** `path` is the file with every link resolved, and `patch` is the change in the format of Codex's apply_patch. */
+	| { tool: "write" | "edit"; path: string; patch: string; access: "full" | SpecificAccess }
+);
+
+/** What a request asks for. */
+export function accessAsked(request: ReviewRequest): Access {
+	return request.tool === "bash" ? (request.escalation?.access ?? "sandbox") : request.access;
 }
 
 /** Any outcome may leave `context` for later stages and for the saved decision. */

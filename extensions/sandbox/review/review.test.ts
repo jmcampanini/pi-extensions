@@ -4,6 +4,7 @@ import { type ReviewContext, type ReviewRequest, review, type Stage, type StageO
 const REQUEST: ReviewRequest = {
 	id: "req-1",
 	toolCallId: "call-1",
+	tool: "bash",
 	command: "git push",
 	cwd: "/repo",
 	escalation: null,

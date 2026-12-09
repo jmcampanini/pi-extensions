@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ESCALATED, NO_MODEL, PLAIN } from "./fixtures.ts";
+import { EDIT, ESCALATED, NO_MODEL, PLAIN } from "./fixtures.ts";
 import type { Prompter } from "./human.ts";
 import { buildStages } from "./stages.ts";
 
@@ -110,6 +110,32 @@ describe("the human stage", () => {
 		await stage.review({ ...PLAIN, escalation: { reason: "needs it", access } }, []);
 
 		expect(asked.choices).toEqual([["Approve", "Deny"]]);
+	});
+
+	it("shows a file change as its patch, and offers to keep the file open for the session", async () => {
+		const { stage, asked } = human({ select: "Approve" });
+
+		const outcome = await stage.review(EDIT, []);
+
+		expect(asked.select).toEqual([
+			"Let edit change this file with the sandbox plus write /repo/vendor/retry.js?\n\n*** Update File: /repo/vendor/retry.js\n@@\n-delay: 100\n+delay: 250",
+		]);
+		expect(asked.choices).toEqual([["Approve", "Approve, and keep the paths for this session", "Deny"]]);
+		expect(outcome).toEqual({
+			outcome: "approve",
+			access: { network: false, write: ["/repo/vendor/retry.js"], read: [] },
+			reason: "approved by user",
+		});
+	});
+
+	it("asks to change a file with no sandbox when that is what the change needs", async () => {
+		const { stage, asked } = human({ select: "Approve" });
+
+		const outcome = await stage.review({ ...EDIT, access: "full" }, []);
+
+		expect(asked.select[0]).toMatch(/^Let edit change this file with no sandbox\?\n/);
+		expect(asked.choices).toEqual([["Approve", "Deny"]]);
+		expect(outcome).toMatchObject({ outcome: "approve", access: "full" });
 	});
 
 	it("denies with the note the user types", async () => {

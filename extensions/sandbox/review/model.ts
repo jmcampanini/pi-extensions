@@ -4,7 +4,7 @@ import type { ModelRef, ModelStageSettings } from "../settings.ts";
 import type { EvidenceEntry } from "./evidence.ts";
 import type { TrustedFile } from "./policy.ts";
 import { type ReviewPrompt, reviewPrompt } from "./prompt.ts";
-import type { ReviewContext, ReviewRequest, StageOutcome } from "./review.ts";
+import { accessAsked, type ReviewContext, type ReviewRequest, type StageOutcome } from "./review.ts";
 
 const RISK_LEVELS = ["low", "medium", "high", "critical"] as const;
 const AUTHORIZATIONS = ["unknown", "low", "medium", "high"] as const;
@@ -38,7 +38,7 @@ const DEADLINE_SECONDS = 90;
 const ATTEMPTS = 3;
 const FIRST_PAUSE_MS = 200;
 
-/** Asks a model whether the command may run. Anything short of a whole verdict throws, and the stage's `onError` decides. */
+/** Asks a model whether the call may go ahead. Anything short of a whole verdict throws, and the stage's `onError` decides. */
 export async function reviewWithModel(
 	stage: ModelStageSettings,
 	host: ReviewerHost,
@@ -54,7 +54,9 @@ export async function reviewWithModel(
 		request,
 	});
 
-	host.progress(`Waiting for ${stage.model.provider}/${stage.model.id} to review this command.`);
+	host.progress(
+		`Waiting for ${stage.model.provider}/${stage.model.id} to review this ${request.tool === "bash" ? "command" : "change"}.`,
+	);
 	const verdict = await askForVerdict(ask, prompt, host.cancelled);
 
 	const refused = refusedByPolicy(verdict);
@@ -62,7 +64,7 @@ export async function reviewWithModel(
 	if (verdict.outcome === "deny") return { outcome: "deny", reason: verdict.rationale, context: verdict };
 	return {
 		outcome: "approve",
-		access: request.escalation?.access ?? "sandbox",
+		access: accessAsked(request),
 		reason: verdict.rationale,
 		context: verdict,
 	};
