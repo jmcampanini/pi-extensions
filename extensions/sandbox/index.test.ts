@@ -1957,7 +1957,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 			const test = setup({}, {});
 			writeFileSync(join(test.cwd, "a.txt"), "hello\n");
 
-			await expect(test.file("read", { path: "a\0.txt" })).rejects.toThrow();
+			await expect(test.file("read", { path: "a\0.txt" })).rejects.toThrow("null bytes");
 			await test.file("read", { path: "a.txt" });
 
 			expect(existsSync(join(test.cwd, ".pi"))).toBe(false);
