@@ -215,7 +215,7 @@ function changeOperations(
 			return sandbox.launch(program, host.policyWith(settings, withWrite("sandbox", opened()), where));
 		}
 
-		if (!keptReadOnly && sandbox.proc === "inherited" && takesInProc(file)) {
+		if (!keptReadOnly && sandbox.proc === "inherited" && takesInProc(opened())) {
 			throw new Error(`${file} cannot be written, because the sandbox here keeps the host's /proc read-only.`);
 		}
 		const access = await host.approve(

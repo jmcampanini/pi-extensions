@@ -104,13 +104,19 @@ interface Running {
  * a variable can make the runtime load other code first. Cancelling `signal` kills the helper.
  */
 function start(launch: Launch, signal: AbortSignal | undefined): Running {
-	const child = spawn(launch.file, launch.args, {
-		cwd: "/",
-		env: { BUN_BE_BUN: "1" },
-		stdio: ["pipe", "pipe", "pipe", ...launch.inputs.map(() => "pipe" as const)],
-		killSignal: "SIGKILL",
-		...(signal === undefined ? {} : { signal }),
-	});
+	let child: ChildProcess;
+	try {
+		child = spawn(launch.file, launch.args, {
+			cwd: "/",
+			env: { BUN_BE_BUN: "1" },
+			stdio: ["pipe", "pipe", "pipe", ...launch.inputs.map(() => "pipe" as const)],
+			killSignal: "SIGKILL",
+			...(signal === undefined ? {} : { signal }),
+		});
+	} catch (error) {
+		launch.cleanUp();
+		throw error;
+	}
 	launch.inputs.forEach((input, index) => {
 		const pipe = child.stdio[3 + index];
 		if (pipe && "end" in pipe) pipe.on("error", () => {}).end(input);

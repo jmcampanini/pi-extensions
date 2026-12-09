@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -377,7 +377,9 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		policyWith,
 		approve: async (request, settings, call) => {
 			const { access, keepPaths } = await decide(request, settings, call);
-			if (keepPaths === true && typeof access !== "string") keep(access);
+			// A file that became a folder during the review would open everything in it, so it is not kept.
+			const folder = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+			if (keepPaths === true && typeof access !== "string" && !access.write.some(folder)) keep(access);
 			return access;
 		},
 	});

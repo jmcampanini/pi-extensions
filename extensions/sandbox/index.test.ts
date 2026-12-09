@@ -1951,6 +1951,19 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		},
 	);
 
+	it.runIf(process.platform === "linux")(
+		"leaves no placeholder behind after a call that could not start its helper",
+		async () => {
+			const test = setup({}, {});
+			writeFileSync(join(test.cwd, "a.txt"), "hello\n");
+
+			await expect(test.file("read", { path: "a\0.txt" })).rejects.toThrow();
+			await test.file("read", { path: "a.txt" });
+
+			expect(existsSync(join(test.cwd, ".pi"))).toBe(false);
+		},
+	);
+
 	it.runIf(process.platform === "linux")("reads a path that means the reading process itself", async () => {
 		const test = setup({}, {});
 
