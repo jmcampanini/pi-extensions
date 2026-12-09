@@ -203,18 +203,10 @@ function changeOperations(
 			refuseHidden(path, tool, ready);
 			const file = (await inSandbox("resolve", path, unescalated())).toString("utf8");
 			refuseHidden(file, tool, ready);
-			// A folder kept open for the session would open everything in it, so none is asked about.
 			if (statSync(file, { throwIfNoEntry: false })?.isDirectory()) {
 				throw new Error(`${file} is a folder, and ${tool} changes files only.`);
 			}
-			// The sandbox followed every link it could, so a link left on the path is one it cannot follow.
-			const linkOn = (path: string): string | undefined =>
-				lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true
-					? path
-					: dirname(path) === path
-						? undefined
-						: linkOn(dirname(path));
-			const link = linkOn(file);
+			const link = linkOnTheWay(file);
 			if (link !== undefined) {
 				throw new Error(
 					`${link} is a link that leads nowhere the sandbox can follow, so ${tool} cannot write through it. Write to the path it should lead to.`,
@@ -288,4 +280,12 @@ function openedToCreate(target: string): string {
 	let missing = target;
 	while (!existsSync(dirname(missing))) missing = dirname(missing);
 	return process.platform === "darwin" ? missing : dirname(missing);
+}
+
+/** `path` or the nearest folder above it that is a link, if any is. */
+function linkOnTheWay(path: string): string | undefined {
+	for (let at = path; ; at = dirname(at)) {
+		if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink() === true) return at;
+		if (dirname(at) === at) return undefined;
+	}
 }

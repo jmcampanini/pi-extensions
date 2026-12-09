@@ -77,7 +77,7 @@ const run = async () => {
 		try {
 			descriptor = fs.openSync(name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o666);
 		} catch (error) {
-			if (typeof error.message === "string") error.message = error.message.replace("'" + name + "'", () => "'" + path + "'");
+			error.message = error.message.replace("'" + name + "'", () => "'" + path + "'");
 			throw error;
 		}
 		fs.writeFileSync(descriptor, content);

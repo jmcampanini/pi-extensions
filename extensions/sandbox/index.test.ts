@@ -1723,7 +1723,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	it.each([
 		[
 			"write",
-			{},
+			undefined,
 			"Denied by pipeline. No stage decided. Pi has no screen to ask the user on in this mode, so only a model can approve this change.",
 		],
 		["write", { select: "Deny", input: "not that file" }, "Denied by human. not that file\n"],
@@ -1731,7 +1731,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	] as const)("gives the model a denied %s as it is, and leaves the file alone", async (tool, human, told) => {
 		const file = join(outsideFolder(), "notes.txt");
 		writeFileSync(file, "old\n");
-		const test = tool === "write" && !("select" in human) ? setup() : setup({}, human);
+		const test = setup({}, human);
 
 		const refused = await (
 			tool === "write"
@@ -1794,24 +1794,26 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		"writes nothing elsewhere when a folder on the way becomes a link while the user is asked about %s",
 		async (_, tool, where, name) => {
 			const outside = outsideFolder();
-			const swap = { root: "", folder: name.split("/")[0]! };
+			const [folder = "", ...below] = name.split("/");
+			let root = "";
 			const test = setup(
 				{},
 				{
 					select: "Approve",
 					whenAsked: () => {
-						renameSync(join(swap.root, swap.folder), join(swap.root, `${swap.folder}-before`));
-						symlinkSync(join(outside, "elsewhere"), join(swap.root, swap.folder));
+						renameSync(join(root, folder), join(root, `${folder}-before`));
+						symlinkSync(join(outside, "elsewhere"), join(root, folder));
 					},
 				},
 			);
-			swap.root = where === "outside" ? outside : test.cwd;
-			const file = join(swap.root, name);
+			root = where === "outside" ? outside : test.cwd;
+			const file = join(root, name);
+			const behind = join(outside, "elsewhere", ...below);
+			const isThere = !name.endsWith("pre-commit");
 			mkdirSync(dirname(file), { recursive: true });
-			mkdirSync(join(outside, "elsewhere", dirname(name).split("/").slice(1).join("/")), { recursive: true });
-			if (!name.endsWith("pre-commit")) writeFileSync(file, "old\n");
-			const behind = join(outside, "elsewhere", name.split("/").slice(1).join("/"));
-			if (!name.endsWith("pre-commit")) writeFileSync(behind, "old\n");
+			mkdirSync(dirname(behind), { recursive: true });
+			if (isThere) writeFileSync(file, "old\n");
+			if (isThere) writeFileSync(behind, "old\n");
 
 			await expect(
 				tool === "write"
@@ -1822,9 +1824,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 				`ELOOP: a link now stands on the way to ${file}, so nothing was written. Check where the path leads before writing again.`,
 			);
 
-			expect(existsSync(behind) ? readFileSync(behind, "utf8") : undefined).toBe(
-				name.endsWith("pre-commit") ? undefined : "old\n",
-			);
+			expect(existsSync(behind) ? readFileSync(behind, "utf8") : undefined).toBe(isThere ? "old\n" : undefined);
 		},
 	);
 
