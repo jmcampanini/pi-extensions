@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, lstatSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import {
 	createEditToolDefinition,
@@ -143,7 +143,9 @@ function refuseHidden(path: string, tool: "read" | "write" | "edit", { where, by
 	for (const place of [path, absolutePath(path, where)]) {
 		if (modeAt(bySettings.paths, place) !== "deny") continue;
 		const [verb, mode, missing] =
-			tool === "read" ? ["open", "read", ""] : ["change", "write", ", or the nearest folder that exists"];
+			tool === "read"
+				? ["open", "read", ""]
+				: ["change", "write", ", or with a folder above it when the file is still to be made"];
 		throw new Error(
 			`${place} is hidden by the user's sandbox settings, so ${tool} cannot ${verb} it. Only the user can open it to ${tool}, by typing /sandbox ${mode} with the path${missing}.`,
 		);
@@ -202,6 +204,11 @@ function changeOperations(
 			// A folder kept open for the session would open everything in it, so none is asked about.
 			if (statSync(file, { throwIfNoEntry: false })?.isDirectory()) {
 				throw new Error(`${file} is a folder, and ${tool} changes files only.`);
+			}
+			if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) {
+				throw new Error(
+					`${file} is a link to nothing, and ${tool} writes through no such link. Write to the path it should lead to.`,
+				);
 			}
 			return file;
 		})());

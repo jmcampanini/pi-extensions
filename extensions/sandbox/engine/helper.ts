@@ -13,8 +13,8 @@ export type FileOperation = "resolve" | "access-read" | "read" | "write";
  * rewrite.
  *
  * `resolve` follows the path from inside the sandbox, so what the sandbox hides is not there to follow. What does
- * not exist yet keeps its name under the folder that does. A name that is not UTF-8 is refused, since as text it
- * would name another file.
+ * not exist yet, or what the sandbox will not show, keeps its name under the folder above it. A name that is not
+ * UTF-8 is refused, since as text it would name another file.
  *
  * `write` is given a file `resolve` found. It makes the file's folder its working directory and checks that the
  * kernel names it as that folder, so a link put on the way during a review gets nothing written through it. It then
@@ -38,7 +38,7 @@ const fileAt = (path) => {
 		if (!Buffer.from(text, "utf8").equals(bytes)) throw failure("EILSEQ", "a name on the way is not valid UTF-8");
 		return text;
 	} catch (error) {
-		if (error.code !== "ENOENT") throw error;
+		if (error.code !== "ENOENT" && error.code !== "EPERM") throw error;
 	}
 	const name = basename(path);
 	if (name === "." || name === ".." || path.endsWith("/")) throw failure("ENOENT", "no such file or directory");
@@ -50,14 +50,29 @@ const run = async () => {
 	if (operation === "write") {
 		const content = await input();
 		const folder = dirname(path);
-		fs.mkdirSync(folder, { recursive: true });
-		process.chdir(folder);
-		if (process.cwd() !== folder) {
+		const entered = () => {
+			process.chdir(folder);
+			return process.cwd() === folder;
+		};
+		let name = basename(path);
+		let checked;
+		try {
+			checked = entered();
+		} catch (error) {
+			if (error.code === "ENOENT") {
+				fs.mkdirSync(folder, { recursive: true });
+				checked = entered();
+			} else if (error.code === "EPERM" && process.platform === "darwin") {
+				// Seatbelt hides the folder and opens only the file, and it checks where the open leads itself.
+				name = path;
+				checked = true;
+			} else throw error;
+		}
+		if (!checked) {
 			const message = "ELOOP: a link now stands on the way to " + path + ", so nothing was written. Check where the path leads before writing again.";
 			throw Object.assign(new Error(message), { code: "ELOOP" });
 		}
 		const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
-		const name = basename(path);
 		let descriptor;
 		try {
 			descriptor = fs.openSync(name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o666);

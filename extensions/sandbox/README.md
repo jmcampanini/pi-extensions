@@ -32,7 +32,7 @@ When the sandbox blocks a command, the model can send it again with an `escalati
 
 - `read` opens any file a sandboxed command can read.
 - `write` and `edit` change a file in a writable path without asking anyone.
-- A `write` or `edit` anywhere else is reviewed first, for that one file. With the default stages you see the change and approve or deny it. An `edit` is matched against the file before the review, so nobody is asked about one that cannot be made. If the file changes or goes while the edit is reviewed, nothing is written, and the model is told so.
+- A `write` or `edit` anywhere else is reviewed first, for that one file. With the default stages you see the change and approve or deny it. An `edit` is matched against the file before the review, so nobody is asked about one that cannot be made. If the file changes while the edit is reviewed, nothing is written, and the model is told to read it and send the edit again. If it goes, the write fails because the file is not there.
 
 ```text
 Let edit change this file with the sandbox plus write /home/me/app/vendor/retry.js?
@@ -51,9 +51,9 @@ Approving opens that file for that call. Keeping it leaves the file open for wri
 
 A change to the project's `.pi` folder or to git's `hooks` or `config` asks to run with no sandbox, as a command that writes there must. Once approved, that one file is written with no sandbox.
 
-A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. `/sandbox read <path>` or `/sandbox write <path>` opens one for the session. For a file still to be made, name the nearest folder that exists.
+A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. `/sandbox read <path>` or `/sandbox write <path>` opens one for the session. For a file still to be made, name a folder above it that exists.
 
-Each tool acts on the file its path leads to inside the sandbox. A link that the sandbox cannot follow, such as one inside a hidden folder, leads nowhere for these tools either. A write through a link to nothing is refused, and so is one whose path a link changed during its review.
+Each tool acts on the file its path leads to inside the sandbox. A link that the sandbox cannot follow, such as one inside a hidden folder, leads nowhere for these tools either. A write through a link to nothing is refused before anyone is asked, and a write whose path a link changed during its review is refused.
 
 
 ## Settings

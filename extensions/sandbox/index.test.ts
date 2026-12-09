@@ -1607,7 +1607,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	const hidden = (path: string, tool: string): string =>
 		tool === "read"
 			? `${path} is hidden by the user's sandbox settings, so read cannot open it. Only the user can open it to read, by typing /sandbox read with the path.`
-			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. Only the user can open it to ${tool}, by typing /sandbox write with the path, or the nearest folder that exists.`;
+			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. Only the user can open it to ${tool}, by typing /sandbox write with the path, or with a folder above it when the file is still to be made.`;
 	const KEEP = "Approve, and keep the paths for this session";
 
 	it("reads, writes, and edits in the project as Pi's own tools do, and asks nobody", async () => {
@@ -1887,7 +1887,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	it.each([
 		["back out of a file", "hello.txt/../notes.txt", "ENOTDIR"],
 		["to a file named as a folder", "notes.txt/", "ENOTDIR"],
-		["to nothing", "made.txt", "ELOOP"],
+		["to nothing", "made.txt", "is a link to nothing"],
 		["into a hidden folder and back out of it", "secret/inner/../../notes.txt", /EACCES|EPERM|ENOENT/],
 	])("changes nothing through a link that leads %s", async (_, leadsTo, told) => {
 		const test = setup({ sandbox: { paths: { secret: "deny" } } }, {});
@@ -1914,7 +1914,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		await expect(test.file("read", { path: "shortcut" })).rejects.toThrow("ENOENT");
 		await expect(
 			test.file("edit", { path: "shortcut", edits: [{ oldText: "project", newText: "other" }] }),
-		).rejects.toThrow("ENOENT");
+		).rejects.toThrow("is a link to nothing");
 
 		expect(readFileSync(join(test.cwd, "draft/report.txt"), "utf8")).toBe("the project's report\n");
 	});
