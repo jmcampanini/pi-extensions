@@ -377,14 +377,8 @@ export default function sandboxExtension(pi: ExtensionAPI) {
 		policyWith,
 		approve: async (request, settings, call) => {
 			const { access, keepPaths } = await decide(request, settings, call);
-			if (keepPaths !== true || typeof access === "string") return { access };
-			return {
-				access,
-				keep: () => {
-					keep(access);
-					return `The user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:${listed(access.write)}`;
-				},
-			};
+			if (keepPaths === true && typeof access !== "string") keep(access);
+			return access;
 		},
 	});
 	registerFileTools(true);

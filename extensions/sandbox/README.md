@@ -47,13 +47,13 @@ Let edit change this file with the sandbox plus write /home/me/app/vendor/retry.
   Deny
 ```
 
-Approving opens that file for that call. Keeping it leaves the file open for writing until the session ends, for `bash` as well. A change that fails, for example because the file changed during the review, keeps nothing open.
+Approving opens that file for that call. Keeping it leaves the file open for writing until the session ends, for `bash` as well.
 
-A change to the project's `.pi` folder or to git's `hooks` or `config` asks to run with no sandbox, as a command that writes there must. Once approved, the change is still made inside the sandbox, with that one protection lifted for the call.
+A change to the project's `.pi` folder or to git's `hooks` or `config` asks to run with no sandbox, as a command that writes there must. Once approved, that one file is written with no sandbox.
 
-A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. To read one, type `/sandbox read <path>`, or have the model read it with a `bash` command and a `read` escalation. To change one, type `/sandbox write <path>`, or have the model change it with a `bash` command and a `write` escalation. Either one names the file, or the nearest folder that exists when the file is still to be made. An escalation you approve once opens the path for that command only. The three tools open it after a `/sandbox` command, or once you keep an escalation's path for the session.
+A path set to `"deny"` cannot be opened by any of the three tools, and nobody is asked. `/sandbox read <path>` or `/sandbox write <path>` opens one for the session. For a file still to be made, name the nearest folder that exists.
 
-Each tool acts on the file its path leads to inside the sandbox. A link that the sandbox cannot follow, such as one inside a hidden folder, leads nowhere for these tools either.
+Each tool acts on the file its path leads to inside the sandbox. A link that the sandbox cannot follow, such as one inside a hidden folder, leads nowhere for these tools either. A write through a link to nothing is refused, and so is one whose path a link changed during its review.
 
 
 ## Settings
@@ -230,7 +230,8 @@ The sandbox works in a Pi thread of [T3 Code](https://t3.gg/code). Before you us
 - Pi's `grep`, `find`, and `ls` tools run outside the sandbox. They are off unless you turn them on, and with them on the model can list and search hidden paths.
 - Each file operation of `read`, `write`, and `edit` starts a short-lived process, so these tools answer a few tens of milliseconds later than Pi's own.
 - On Linux, when an approved file does not exist yet, the sandbox for that one call opens the nearest existing folder above it. The tool makes only that file and the folders on the way to it.
-- `edit` changes regular files only, since it reads what it changes to the end. A named pipe or a device is refused.
+- Pi tells whether a file is an image from its first bytes, which it reads outside the sandbox once the sandbox has let the file be opened.
+- When a folder on the way becomes a link during a review, nothing is written, but the folders and an empty file may already have been made where the link leads.
 - A change too large for a model stage to read whole fails that stage, as an oversized command does.
 - Every command inherits Pi's environment, so a secret held in a variable stays readable.
 - A reviewer can approve an escalation that reads a hidden path. That holds for you, for a model stage, and for an approve rule with `read` access.

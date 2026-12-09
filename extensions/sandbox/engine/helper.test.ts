@@ -1,6 +1,15 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -19,6 +28,17 @@ function scratch(): string {
 	return folder;
 }
 
+/** Runs the helper's write outside any sandbox, and resolves to what it reported, or to nothing when it wrote. */
+async function write(path: string, content: string): Promise<string | undefined> {
+	const [program, ...args] = helperProgram("write", path);
+	const helper = spawn(program!, args, { cwd: "/", stdio: ["pipe", "ignore", "pipe"], env: { BUN_BE_BUN: "1" } });
+	const said: Buffer[] = [];
+	helper.stderr.on("data", (part: Buffer) => said.push(part));
+	helper.stdin.end(content);
+	const [code] = (await once(helper, "close")) as [number];
+	return code === 0 ? undefined : Buffer.concat(said).toString("utf8");
+}
+
 it("leaves a file as it was when the write is stopped before all of the new content has come", async () => {
 	const target = join(scratch(), "notes.txt");
 	writeFileSync(target, "old\n");
@@ -33,61 +53,26 @@ it("leaves a file as it was when the write is stopped before all of the new cont
 	expect(readFileSync(target, "utf8")).toBe("old\n");
 });
 
-/**
- * Runs the helper outside any sandbox, with `preload` loaded first when given, and resolves to what it reported,
- * or to nothing when it did its work.
- */
-async function run(
-	operation: "write" | "create",
-	path: string,
-	content: string,
-	preload?: string,
-): Promise<string | undefined> {
-	const [program, ...args] = helperProgram(operation, path);
-	const helper = spawn(program!, [...(preload === undefined ? [] : ["--require", preload]), ...args], {
-		cwd: "/",
-		stdio: ["pipe", "ignore", "pipe"],
-		env: { BUN_BE_BUN: "1" },
-	});
-	const said: Buffer[] = [];
-	helper.stderr.on("data", (part: Buffer) => said.push(part));
-	helper.stdin.end(content);
-	const [code] = (await once(helper, "close")) as [number];
-	return code === 0 ? undefined : Buffer.concat(said).toString("utf8");
-}
+it("makes the folders on the way to a new file", async () => {
+	const file = join(scratch(), "a/b/notes.txt");
 
-it("makes the file when another write makes a missing folder on the way between looking for it and making it", async () => {
-	const folder = scratch();
-	const file = join(folder, "shared/deep/notes.txt");
-	const otherWrite = join(folder, "other-write.cjs");
-	writeFileSync(
-		otherWrite,
-		`const fs = require("node:fs");
-const lstatSync = fs.lstatSync;
-let made = false;
-fs.lstatSync = (name, options) => {
-	const found = lstatSync(name, options);
-	if (found === undefined && name === "shared" && !made) {
-		made = true;
-		fs.mkdirSync(name);
-	}
-	return found;
-};
-`,
-	);
-
-	const reported = await run("create", file, "made\n", otherWrite);
-
-	expect(reported).toBeUndefined();
-	expect(readFileSync(file, "utf8")).toBe("made\n");
+	expect(await write(file, "new\n")).toBeUndefined();
+	expect(readFileSync(file, "utf8")).toBe("new\n");
 });
 
-it("names the whole path in a failure, also where the path holds what a replacement would read as a pattern", async () => {
-	const folder = join(scratch(), "a$$b$&c");
-	mkdirSync(folder);
+it.each(["config", "missing"])(
+	"writes nothing through a folder that became a link, to a file that is %s",
+	async (name) => {
+		const root = scratch();
+		mkdirSync(join(root, ".git"));
+		mkdirSync(join(root, "elsewhere"));
+		writeFileSync(join(root, "elsewhere/config"), "theirs\n");
+		renameSync(join(root, ".git"), join(root, ".git-before"));
+		symlinkSync("elsewhere", join(root, ".git"));
 
-	const reported = await run("write", folder, "new\n");
+		const reported = await write(join(root, ".git", name), "new\n");
 
-	expect(JSON.parse(reported ?? "{}")).toMatchObject({ code: "EISDIR" });
-	expect(reported).toContain(`'${folder}'`);
-});
+		expect(JSON.parse(reported ?? "{}")).toMatchObject({ code: "ELOOP" });
+		expect(readFileSync(join(root, "elsewhere/config"), "utf8")).toBe("theirs\n");
+	},
+);

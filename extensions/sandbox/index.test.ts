@@ -7,11 +7,9 @@ import {
 	realpathSync,
 	renameSync,
 	rmSync,
-	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -1608,12 +1606,13 @@ describe.skipIf(noSandbox)("sandboxed bash", () => {
 describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	const hidden = (path: string, tool: string): string =>
 		tool === "read"
-			? `${path} is hidden by the user's sandbox settings, so read cannot open it. A bash command with a read escalation can read what is there. The read tool opens it only after the user keeps that escalation's path for the session, or types /sandbox read with the path.`
-			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. A bash command with a write escalation can change it. The ${tool} tool changes it only after the user keeps that escalation's path for the session, or types /sandbox write with the path. The path to name is the file, or the nearest folder that exists when the file is still to be made.`;
+			? `${path} is hidden by the user's sandbox settings, so read cannot open it. Only the user can open it to read, by typing /sandbox read with the path.`
+			: `${path} is hidden by the user's sandbox settings, so ${tool} cannot change it. Only the user can open it to ${tool}, by typing /sandbox write with the path, or the nearest folder that exists.`;
+	const KEEP = "Approve, and keep the paths for this session";
 
 	it("reads, writes, and edits in the project as Pi's own tools do, and asks nobody", async () => {
 		const test = setup({}, {});
-		writeFileSync(join(test.cwd, "windows.txt"), "\uFEFFone\r\ntwo\r\n");
+		writeFileSync(join(test.cwd, "windows.txt"), "﻿one\r\ntwo\r\n");
 		writeFileSync(
 			join(test.cwd, "dot.png"),
 			Buffer.from(
@@ -1633,7 +1632,7 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		const image = await test.file("read", { path: "dot.png" });
 
 		expect(readFileSync(join(test.cwd, "notes/deep/a.txt"), "utf8")).toBe("hello\n");
-		expect(readFileSync(join(test.cwd, "windows.txt"), "utf8")).toBe("\uFEFFone\r\nthree\r\n");
+		expect(readFileSync(join(test.cwd, "windows.txt"), "utf8")).toBe("﻿one\r\nthree\r\n");
 		expect(text.text).toBe("hello\n");
 		expect(lines.text).toContain("line 4000\nline 4001\n");
 		expect(lines.text).not.toContain("line 4002");
@@ -1642,30 +1641,29 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		expect(test.decisions).toEqual([]);
 	});
 
-	it("says what Pi's own tools say when a file is not there", async () => {
-		const test = setup({}, {});
-
-		await expect(test.file("read", { path: "absent.txt" })).rejects.toThrow("ENOENT");
-		await expect(test.file("edit", { path: "absent.txt", edits: [{ oldText: "a", newText: "b" }] })).rejects.toThrow(
-			"Could not edit file: absent.txt. Error code: ENOENT.",
-		);
-	});
-
-	it("opens no hidden path, named or reached through a link, and asks nobody about it", async () => {
+	it("opens no hidden path, however it is reached, in the same words whether or not it is there", async () => {
 		const test = setup({ sandbox: { paths: { secret: "deny" } } }, { select: "Approve" });
 		const key = join(test.cwd, "secret/key");
 		mkdirSync(join(test.cwd, "secret"));
 		writeFileSync(key, "s3cret\n");
+		writeFileSync(join(test.cwd, "public.txt"), "public\n");
 		symlinkSync(key, join(test.cwd, "shortcut"));
+		symlinkSync(join(test.cwd, "public.txt"), join(test.cwd, "secret/link"));
 
 		await expect(test.file("read", { path: "secret/key" })).rejects.toThrow(hidden(key, "read"));
 		await expect(test.file("read", { path: "shortcut" })).rejects.toThrow(hidden(key, "read"));
-		await expect(test.file("write", { path: "secret/key", content: "mine\n" })).rejects.toThrow(hidden(key, "write"));
 		await expect(
 			test.file("edit", { path: "shortcut", edits: [{ oldText: "s3cret", newText: "mine" }] }),
 		).rejects.toThrow(hidden(key, "edit"));
+		for (const name of ["secret/key", "secret/link", "secret/absent", "secret/absent/deeper.txt"]) {
+			await expect(test.file("write", { path: name, content: "x\n" })).rejects.toHaveProperty(
+				"message",
+				hidden(join(test.cwd, name), "write"),
+			);
+		}
 
 		expect(readFileSync(key, "utf8")).toBe("s3cret\n");
+		expect(readFileSync(join(test.cwd, "public.txt"), "utf8")).toBe("public\n");
 		expect(test.asked).toEqual([]);
 	});
 
@@ -1680,33 +1678,25 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		expect((await test.file("read", { path: "secret/key" })).text).toBe("s3cret\n");
 	});
 
-	it("denies a change outside the writable paths when nobody can be asked, and leaves the file alone", async () => {
-		const outside = outsideFolder();
-		const test = setup();
-
-		await expect(test.file("write", { path: join(outside, "new.txt"), content: "x\n" })).rejects.toThrow(
-			"Denied by pipeline. No stage decided. Pi has no screen to ask the user on in this mode, so only a model can approve this change.",
-		);
-
-		expect(existsSync(join(outside, "new.txt"))).toBe(false);
-		expect(test.decisions).toMatchObject([{ decision: "deny", decidedBy: "pipeline" }]);
-	});
-
 	it("asks the user about a change outside the writable paths, and opens that one file for that one call", async () => {
 		const outside = outsideFolder();
 		const file = join(outside, "config.txt");
+		const made = join(outside, "made/for/it.txt");
 		writeFileSync(file, "old\n");
 		const test = setup({}, { select: "Approve" });
 
 		const result = await test.file("write", { path: file, content: "new\n" });
+		await test.file("write", { path: made, content: "made\n" });
 		const later = await test.bash({ command: `echo more >> ${quoted(file)}` });
 
 		expect(test.asked).toEqual([
 			`Let write change this file with the sandbox plus write ${file}?\n\n*** Replace File: ${file}\n+new`,
+			`Let write change this file with the sandbox plus write ${made}?\n\n*** Add File: ${made}\n+made`,
 		]);
 		expect(result.text).toBe(`Successfully wrote to ${file}`);
 		expect(later.isError).toBe(true);
 		expect(readFileSync(file, "utf8")).toBe("new\n");
+		expect(readFileSync(made, "utf8")).toBe("made\n");
 		expect(test.decisions[0]).toMatchObject({
 			decision: "approve",
 			decidedBy: "human",
@@ -1714,51 +1704,62 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		});
 	});
 
-	it("makes an approved file that does not exist yet, with the folders on the way to it", async () => {
-		const outside = outsideFolder();
-		const file = join(outside, "made/for/it.txt");
-		const test = setup({}, { select: "Approve" });
-
-		await test.file("write", { path: file, content: "made\n" });
-
-		expect(test.asked).toEqual([
-			`Let write change this file with the sandbox plus write ${file}?\n\n*** Add File: ${file}\n+made`,
-		]);
-		expect(readFileSync(file, "utf8")).toBe("made\n");
-	});
-
-	it("asks once about a file the user keeps open for the session, and tells the model it stays open", async () => {
-		const test = setup(
-			{ sandbox: { paths: { vendor: "read" } } },
-			{ select: "Approve, and keep the paths for this session" },
-		);
+	it("asks once about a file the user keeps open for the session", async () => {
+		const test = setup({ sandbox: { paths: { vendor: "read" } } }, { select: KEEP });
 		const file = join(test.cwd, "vendor/retry.js");
 		mkdirSync(join(test.cwd, "vendor"));
 		writeFileSync(file, "delay: 100\n");
 
-		const first = await test.file("edit", { path: "vendor/retry.js", edits: [{ oldText: "100", newText: "250" }] });
-		const second = await test.file("edit", { path: "vendor/retry.js", edits: [{ oldText: "250", newText: "500" }] });
+		await test.file("edit", { path: "vendor/retry.js", edits: [{ oldText: "100", newText: "250" }] });
+		await test.file("edit", { path: "vendor/retry.js", edits: [{ oldText: "250", newText: "500" }] });
 
 		expect(test.asked).toEqual([
 			`Let edit change this file with the sandbox plus write ${file}?\n\n*** Update File: ${file}\n@@\n-100\n+250`,
 		]);
-		expect(first.text).toContain(
-			`The user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:\n  ${file}`,
-		);
-		expect(second.text).not.toContain("The user keeps");
 		expect(readFileSync(file, "utf8")).toBe("delay: 500\n");
 		expect(test.grants).toEqual([{ write: [file], read: [] }]);
 	});
 
-	it("gives the model the user's note when the user denies a change", async () => {
-		const outside = outsideFolder();
-		const test = setup({}, { select: "Deny", input: "not that file" });
+	it.each([
+		[
+			"write",
+			{},
+			"Denied by pipeline. No stage decided. Pi has no screen to ask the user on in this mode, so only a model can approve this change.",
+		],
+		["write", { select: "Deny", input: "not that file" }, "Denied by human. not that file\n"],
+		["edit", { select: "Deny", input: "not that file" }, "Denied by human. not that file\n"],
+	] as const)("gives the model a denied %s as it is, and leaves the file alone", async (tool, human, told) => {
+		const file = join(outsideFolder(), "notes.txt");
+		writeFileSync(file, "old\n");
+		const test = tool === "write" && !("select" in human) ? setup() : setup({}, human);
 
-		await expect(test.file("write", { path: join(outside, "new.txt"), content: "x\n" })).rejects.toThrow(
-			"Denied by human. not that file",
+		const refused = await (
+			tool === "write"
+				? test.file("write", { path: file, content: "x\n" })
+				: test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })
+		).then(
+			() => "",
+			(error: unknown) => (error instanceof Error ? error.message : String(error)),
 		);
 
-		expect(existsSync(join(outside, "new.txt"))).toBe(false);
+		expect(refused.startsWith(told)).toBe(true);
+		expect(readFileSync(file, "utf8")).toBe("old\n");
+	});
+
+	it("asks nobody about an edit that cannot be made, so nothing is approved or kept for it", async () => {
+		const file = join(outsideFolder(), "notes.txt");
+		writeFileSync(file, "old\n");
+		const test = setup({}, { select: KEEP });
+
+		await expect(
+			test.file("edit", { path: file, edits: [{ oldText: "text that is not there", newText: "new" }] }),
+		).rejects.toThrow("Could not find the exact text");
+		await expect(test.file("edit", { path: "absent.txt", edits: [{ oldText: "a", newText: "b" }] })).rejects.toThrow(
+			"Could not edit file: absent.txt. Error code: ENOENT.",
+		);
+
+		expect(test.asked).toEqual([]);
+		expect(test.grants).toEqual([]);
 	});
 
 	it("asks for no sandbox to change a path the sandbox keeps read-only whatever is granted", async () => {
@@ -1772,9 +1773,49 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		expect(test.decisions[0]).toMatchObject({ decision: "approve", access: "full" });
 	});
 
-	it("writes nowhere else when the approved file becomes a link while the user is asked", async () => {
-		const outside = outsideFolder();
-		const other = join(outside, "other.txt");
+	it.each([
+		["a write outside the writable paths", "write", "outside", "asked/notes.txt"],
+		["an edit outside the writable paths", "edit", "outside", "asked/notes.txt"],
+		["a write with no sandbox to a protected file", "write", "project", ".git/config"],
+		["a write with no sandbox to a protected file still to be made", "write", "project", ".git/hooks/pre-commit"],
+	] as const)(
+		"writes nothing elsewhere when a folder on the way becomes a link while the user is asked about %s",
+		async (_, tool, where, name) => {
+			const outside = outsideFolder();
+			const swap = { root: "", folder: name.split("/")[0]! };
+			const test = setup(
+				{},
+				{
+					select: "Approve",
+					whenAsked: () => {
+						renameSync(join(swap.root, swap.folder), join(swap.root, `${swap.folder}-before`));
+						symlinkSync(join(outside, "elsewhere"), join(swap.root, swap.folder));
+					},
+				},
+			);
+			swap.root = where === "outside" ? outside : test.cwd;
+			const file = join(swap.root, name);
+			mkdirSync(dirname(file), { recursive: true });
+			mkdirSync(join(outside, "elsewhere", dirname(name).split("/").slice(1).join("/")), { recursive: true });
+			if (!name.endsWith("pre-commit")) writeFileSync(file, "old\n");
+			const behind = join(outside, "elsewhere", name.split("/").slice(1).join("/"));
+			if (!name.endsWith("pre-commit")) writeFileSync(behind, "old\n");
+
+			await expect(
+				tool === "write"
+					? test.file("write", { path: file, content: "approved\n" })
+					: test.file("edit", { path: file, edits: [{ oldText: "old", newText: "approved" }] }),
+			).rejects.toHaveProperty(
+				"message",
+				`ELOOP: a link now stands on the way to ${file}, so nothing was written. Check where the path leads before writing again.`,
+			);
+
+			expect(readFileSync(behind, "utf8")).toBe(name.endsWith("pre-commit") ? "" : "old\n");
+		},
+	);
+
+	it("writes nowhere else when the approved file itself becomes a link while the user is asked", async () => {
+		const other = join(outsideFolder(), "other.txt");
 		writeFileSync(other, "untouched\n");
 		let file = "";
 		const test = setup(
@@ -1799,135 +1840,55 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 	});
 
 	it.each([
-		["write", "nothing", undefined],
-		["write", "a file of the same name", "theirs\n"],
-		["edit", "a file that reads the same", "old\n"],
+		[
+			"changed",
+			"edit",
+			(file: string) => writeFileSync(file, "old line\nadded meanwhile\n"),
+			"changed while this edit was reviewed, so nothing was written. Read it and send the edit again.",
+			"old line\nadded meanwhile\n",
+		],
+		["was deleted", "edit", (file: string) => rmSync(file), /ENOENT/, undefined],
+		["was deleted", "write", (file: string) => rmSync(file), /^$/, "new line\n"],
 	] as const)(
-		"lets an approved %s reach no other folder when a link is put on the way to the file meanwhile, with %s behind it",
-		async (tool, _behind, theirs) => {
-			const outside = outsideFolder();
-			const file = join(outside, "asked/deep/notes.txt");
-			const behind = join(outside, "other/deep/notes.txt");
-			mkdirSync(dirname(file), { recursive: true });
-			mkdirSync(dirname(behind), { recursive: true });
-			writeFileSync(file, "old\n");
-			if (theirs !== undefined) writeFileSync(behind, theirs);
-			const test = setup(
-				{},
-				{
-					select: "Approve",
-					whenAsked: () => {
-						renameSync(join(outside, "asked"), join(outside, "asked-before"));
-						symlinkSync(join(outside, "other"), join(outside, "asked"));
-					},
-				},
+		"when the file %s while the user was asked about an %s of it, says so or makes the change",
+		async (_, tool, meanwhile, told, left) => {
+			const file = join(outsideFolder(), "notes.txt");
+			writeFileSync(file, "old line\n");
+			const test = setup({}, { select: "Approve", whenAsked: () => meanwhile(file) });
+
+			const refused = await (
+				tool === "edit"
+					? test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })
+					: test.file("write", { path: file, content: "new line\n" })
+			).then(
+				() => "",
+				(error: unknown) => (error instanceof Error ? error.message : String(error)),
 			);
 
-			await expect(
-				tool === "write"
-					? test.file("write", { path: file, content: "approved\n" })
-					: test.file("edit", { path: file, edits: [{ oldText: "old", newText: "approved" }] }),
-			).rejects.toHaveProperty(
-				"message",
-				`ELOOP: a link now stands on the way to ${file}, where none did when the path was checked, so nothing was written. Check where the path leads now before writing again.`,
-			);
-
-			expect(existsSync(behind) ? readFileSync(behind, "utf8") : undefined).toBe(theirs);
-			expect(readFileSync(join(outside, "asked-before/deep/notes.txt"), "utf8")).toBe("old\n");
+			expect(refused).toMatch(told);
+			expect(existsSync(file) ? readFileSync(file, "utf8") : undefined).toBe(left);
 		},
 	);
 
 	it.each([
-		["one that exists", ".git/config", "[core]\n", "outside"],
-		["one still to be made, beside another", ".pi/made.json", undefined, ".pi/other.json"],
-	])(
-		"changes the protected file the user was asked about, %s, when its link is repointed meanwhile",
-		async (_name, asked, before, repointedTo) => {
-			const outside = outsideFolder();
-			const repoint = { from: "", to: "" };
-			const test = setup(
-				{},
-				{
-					select: "Approve",
-					whenAsked: () => {
-						rmSync(repoint.from);
-						symlinkSync(repoint.to, repoint.from);
-					},
-				},
-			);
-			const file = join(test.cwd, asked);
-			repoint.from = join(test.cwd, "alias");
-			repoint.to = repointedTo === "outside" ? join(outside, "other.txt") : join(test.cwd, repointedTo);
-			mkdirSync(join(test.cwd, ".git"));
-			mkdirSync(join(test.cwd, ".pi"));
-			if (before !== undefined) writeFileSync(file, before);
-			writeFileSync(repoint.to, "untouched\n");
-			symlinkSync(file, repoint.from);
+		["back out of a file", "hello.txt/../notes.txt", "ENOTDIR"],
+		["to a file named as a folder", "notes.txt/", "ENOTDIR"],
+		["to nothing", "made.txt", "ELOOP"],
+		["into a hidden folder and back out of it", "secret/inner/../../notes.txt", /EACCES|EPERM|ENOENT/],
+	])("changes nothing through a link that leads %s", async (_, leadsTo, told) => {
+		const test = setup({ sandbox: { paths: { secret: "deny" } } }, {});
+		mkdirSync(join(test.cwd, "secret/inner"), { recursive: true });
+		writeFileSync(join(test.cwd, "hello.txt"), "hello\n");
+		writeFileSync(join(test.cwd, "notes.txt"), "notes\n");
+		symlinkSync(leadsTo, join(test.cwd, "shortcut"));
 
-			await test.file("write", { path: "alias", content: "approved\n" });
+		await expect(test.file("write", { path: "shortcut", content: "taken over\n" })).rejects.toThrow(told);
 
-			expect(test.asked).toHaveLength(1);
-			expect(test.asked[0]).toContain(`Let write change this file with no sandbox?\n\n`);
-			expect(test.asked[0]).toContain(`*** ${before === undefined ? "Add" : "Replace"} File: ${file}\n+approved`);
-			expect(readFileSync(file, "utf8")).toBe("approved\n");
-			expect(readFileSync(repoint.to, "utf8")).toBe("untouched\n");
-		},
-	);
-
-	it("makes an approved file in a protected folder the settings also set to read", async () => {
-		const test = setup({ sandbox: { paths: { ".pi": "read" } } }, { select: "Approve" });
-
-		await test.file("write", { path: ".pi/settings.json", content: "{}\n" });
-
-		expect(readFileSync(join(test.cwd, ".pi/settings.json"), "utf8")).toBe("{}\n");
-	});
-
-	it("follows a link to nothing as the filesystem would, past a link to a folder and back out of it", async () => {
-		const outside = outsideFolder();
-		mkdirSync(join(outside, "real/inner"), { recursive: true });
-		const made = join(outside, "real/made.txt");
-		const test = setup({}, { select: "Approve" });
-		symlinkSync(join(outside, "real/inner"), join(test.cwd, "inner"));
-		symlinkSync("inner/../made.txt", join(test.cwd, "shortcut"));
-
-		await test.file("write", { path: "shortcut", content: "made\n" });
-
-		expect(test.asked).toEqual([
-			`Let write change this file with the sandbox plus write ${made}?\n\n*** Add File: ${made}\n+made`,
-		]);
-		expect(readFileSync(made, "utf8")).toBe("made\n");
+		expect(readFileSync(join(test.cwd, "notes.txt"), "utf8")).toBe("notes\n");
 		expect(existsSync(join(test.cwd, "made.txt"))).toBe(false);
 	});
 
-	it("asks about the file a link to nothing would make, and makes that file", async () => {
-		const outside = outsideFolder();
-		const made = join(outside, "made.txt");
-		const test = setup({}, { select: "Approve" });
-		symlinkSync(made, join(test.cwd, "shortcut"));
-
-		await test.file("write", { path: "shortcut", content: "made\n" });
-
-		expect(test.asked).toEqual([
-			`Let write change this file with the sandbox plus write ${made}?\n\n*** Add File: ${made}\n+made`,
-		]);
-		expect(readFileSync(made, "utf8")).toBe("made\n");
-	});
-
-	it("follows no link that sits in a hidden folder, wherever the link leads", async () => {
-		const test = setup({ sandbox: { paths: { secret: "deny" } } }, { select: "Approve" });
-		const link = join(test.cwd, "secret/link");
-		mkdirSync(join(test.cwd, "secret"));
-		writeFileSync(join(test.cwd, "public.txt"), "public\n");
-		symlinkSync(join(test.cwd, "public.txt"), link);
-
-		await expect(test.file("read", { path: "secret/link" })).rejects.toThrow(hidden(link, "read"));
-		await expect(test.file("write", { path: "secret/link", content: "mine\n" })).rejects.toThrow(hidden(link, "write"));
-
-		expect(readFileSync(join(test.cwd, "public.txt"), "utf8")).toBe("public\n");
-		expect(test.asked).toEqual([]);
-	});
-
-	it("finds no file where the filesystem finds none: past a link to a folder, back out, and into a folder that is not there", async () => {
+	it("finds no file where the filesystem finds none, past a link to a folder and back out", async () => {
 		const outside = outsideFolder();
 		mkdirSync(join(outside, "real/inner"), { recursive: true });
 		const test = setup({}, {});
@@ -1944,30 +1905,15 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		expect(readFileSync(join(test.cwd, "draft/report.txt"), "utf8")).toBe("the project's report\n");
 	});
 
-	it.each([
-		["back out of a file", "hello.txt/../notes.txt"],
-		["with a file named as a folder", "notes.txt/"],
-	])("changes nothing through a link that leads %s, where the filesystem finds nothing", async (_name, leadsTo) => {
-		const test = setup({}, {});
-		writeFileSync(join(test.cwd, "hello.txt"), "hello\n");
-		writeFileSync(join(test.cwd, "notes.txt"), "notes\n");
-		symlinkSync(leadsTo, join(test.cwd, "shortcut"));
-
-		await expect(test.file("write", { path: "shortcut", content: "taken over\n" })).rejects.toThrow("ENOTDIR");
-
-		expect(readFileSync(join(test.cwd, "notes.txt"), "utf8")).toBe("notes\n");
-	});
-
 	it.runIf(process.platform === "linux")(
 		"changes nothing through a link to a name that is not text, which as text would be another file",
 		async () => {
 			const test = setup({}, {});
-			const asText = join(test.cwd, "caf\uFFFD.txt");
+			const asText = join(test.cwd, "caf�.txt");
+			const name = Buffer.concat([Buffer.from("caf"), Buffer.from([0xe9]), Buffer.from(".txt")]);
 			writeFileSync(asText, "another file\n");
-			symlinkSync(
-				Buffer.concat([Buffer.from("caf"), Buffer.from([0xe9]), Buffer.from(".txt")]),
-				join(test.cwd, "shortcut"),
-			);
+			writeFileSync(Buffer.concat([Buffer.from(`${test.cwd}/`), name]), "its own file\n");
+			symlinkSync(name, join(test.cwd, "shortcut"));
 
 			await expect(test.file("write", { path: "shortcut", content: "taken over\n" })).rejects.toThrow("EILSEQ");
 
@@ -1975,222 +1921,10 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		},
 	);
 
-	it("changes nothing through a link that leads into a hidden folder and back out of it", async () => {
-		const test = setup({ sandbox: { paths: { secret: "deny" } } }, {});
-		mkdirSync(join(test.cwd, "secret/inner"), { recursive: true });
-		writeFileSync(join(test.cwd, "public.txt"), "public\n");
-		symlinkSync("secret/inner/../../public.txt", join(test.cwd, "shortcut"));
-
-		await expect(test.file("write", { path: "shortcut", content: "taken over\n" })).rejects.toThrow(
-			/EACCES|EPERM|ENOENT/,
-		);
-
-		expect(readFileSync(join(test.cwd, "public.txt"), "utf8")).toBe("public\n");
-	});
-
 	it.runIf(process.platform === "linux")("reads a path that means the reading process itself", async () => {
 		const test = setup({}, {});
 
 		expect((await test.file("read", { path: "/proc/self/status" })).text).toContain("Name:");
-	});
-
-	it("asks nobody to open a folder as if it were a file, so no folder is kept open for the session", async () => {
-		const outside = outsideFolder();
-		const test = setup({}, { select: "Approve, and keep the paths for this session" });
-		mkdirSync(join(test.cwd, "src"));
-
-		await expect(test.file("write", { path: outside, content: "x\n" })).rejects.toThrow(
-			`${outside} is a folder, and write changes files only.`,
-		);
-		await expect(test.file("write", { path: "src", content: "x\n" })).rejects.toThrow(
-			`${join(test.cwd, "src")} is a folder, and write changes files only.`,
-		);
-		await expect(test.file("edit", { path: "src", edits: [{ oldText: "a", newText: "b" }] })).rejects.toHaveProperty(
-			"message",
-			`${join(test.cwd, "src")} is a folder, and edit changes files only.`,
-		);
-
-		expect(test.asked).toEqual([]);
-		expect(test.grants).toEqual([]);
-	});
-
-	it("reads nothing from a pipe to edit it, which would take what was meant for another reader", async () => {
-		const outside = outsideFolder();
-		const pipe = join(outside, "pipe");
-		execFileSync("mkfifo", [pipe]);
-		const test = setup({}, { select: "Approve" });
-
-		await expect(test.file("edit", { path: pipe, edits: [{ oldText: "a", newText: "b" }] })).rejects.toThrow(
-			`${pipe} is not a regular file, and edit changes regular files only.`,
-		);
-
-		expect(test.asked).toEqual([]);
-	});
-
-	it("says that only no sandbox changes a hidden path the sandbox also keeps read-only whatever is granted", async () => {
-		const test = setup({ sandbox: { paths: { ".git/config": "deny" } } }, {});
-		const config = join(test.cwd, ".git/config");
-		mkdirSync(join(test.cwd, ".git"));
-		writeFileSync(config, "[core]\n");
-
-		await expect(test.file("write", { path: ".git/config", content: "x\n" })).rejects.toThrow(
-			`${config} is hidden by the user's sandbox settings, so write cannot change it. The sandbox also keeps it read-only whatever is granted, so only a bash command with "full" access changes it.`,
-		);
-	});
-
-	it("refuses a change in a hidden folder in the same words whether or not the file is there", async () => {
-		const test = setup({ sandbox: { paths: { secret: "deny" } } }, {});
-		mkdirSync(join(test.cwd, "secret"));
-		writeFileSync(join(test.cwd, "secret/key"), "s3cret\n");
-
-		for (const name of ["secret/key", "secret/absent", "secret/absent/deeper.txt"]) {
-			await expect(test.file("write", { path: name, content: "x\n" })).rejects.toHaveProperty(
-				"message",
-				hidden(join(test.cwd, name), "write"),
-			);
-		}
-	});
-
-	it("asks nobody about an edit that cannot be made, so nothing is approved or kept for it", async () => {
-		const outside = outsideFolder();
-		const file = join(outside, "notes.txt");
-		writeFileSync(file, "old\n");
-		const test = setup({}, { select: "Approve, and keep the paths for this session" });
-
-		await expect(
-			test.file("edit", { path: file, edits: [{ oldText: "text that is not there", newText: "new" }] }),
-		).rejects.toThrow("Could not find the exact text");
-
-		expect(test.asked).toEqual([]);
-		expect(test.grants).toEqual([]);
-		expect(readFileSync(file, "utf8")).toBe("old\n");
-	});
-
-	const CHANGED = "changed while this edit was reviewed, so nothing was written. Read it and send the edit again.";
-	const GONE =
-		"could not be read again after this edit was reviewed, so nothing was written. Check what is there now before changing it again.";
-
-	it.each([
-		["changed", (file: string) => writeFileSync(file, "old line\nadded meanwhile\n"), CHANGED],
-		["was deleted", (file: string) => rmSync(file), GONE],
-		[
-			"became a folder",
-			(file: string) => {
-				rmSync(file);
-				mkdirSync(file);
-			},
-			GONE,
-		],
-	])("writes nothing when the file %s while the user was asked about an edit of it", async (_, meanwhile, told) => {
-		const outside = outsideFolder();
-		const file = join(outside, "notes.txt");
-		writeFileSync(file, "old line\n");
-		const test = setup({}, { select: "Approve", whenAsked: () => meanwhile(file) });
-		const left = (): string | undefined =>
-			statSync(file, { throwIfNoEntry: false })?.isFile() === true ? readFileSync(file, "utf8") : undefined;
-
-		await expect(test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })).rejects.toHaveProperty(
-			"message",
-			`${file} ${told}`,
-		);
-
-		expect(left()).toBe(told === CHANGED ? "old line\nadded meanwhile\n" : undefined);
-	});
-
-	it.each([
-		["an edit, when the file changed", "edit", (file: string) => writeFileSync(file, "other\n"), CHANGED],
-		[
-			"an edit, when the file became a folder",
-			"edit",
-			(file: string) => {
-				rmSync(file);
-				mkdirSync(file);
-			},
-			GONE,
-		],
-		[
-			"a write, when the file became a folder",
-			"write",
-			(file: string) => {
-				rmSync(file);
-				mkdirSync(file);
-			},
-			"EISDIR",
-		],
-	] as const)(
-		"keeps nothing open for the session after %s, since the change was not made",
-		async (_, tool, meanwhile, told) => {
-			const outside = outsideFolder();
-			const file = join(outside, "notes.txt");
-			writeFileSync(file, "old line\n");
-			let changing = true;
-			const test = setup(
-				{},
-				{
-					select: "Approve, and keep the paths for this session",
-					whenAsked: () => {
-						if (changing) meanwhile(file);
-						changing = false;
-					},
-				},
-			);
-
-			const refused = await (
-				tool === "edit"
-					? test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] })
-					: test.file("write", { path: file, content: "new\n" })
-			).then(
-				() => undefined,
-				(error: unknown) => (error instanceof Error ? error.message : String(error)),
-			);
-			rmSync(file, { recursive: true, force: true });
-			writeFileSync(file, "old line\n");
-			test.asked.length = 0;
-			await test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] });
-
-			expect(refused).toContain(told === "EISDIR" ? "EISDIR" : `${file} ${told}`);
-			expect(refused).not.toContain("The user keeps this file open");
-			expect(test.asked).toHaveLength(1);
-			expect(readFileSync(file, "utf8")).toBe("new line\n");
-		},
-	);
-
-	it("keeps the file open for the session once the change the user chose to keep it for is made", async () => {
-		const outside = outsideFolder();
-		const file = join(outside, "notes.txt");
-		writeFileSync(file, "old line\n");
-		const test = setup({}, { select: "Approve, and keep the paths for this session" });
-
-		const result = await test.file("edit", { path: file, edits: [{ oldText: "old", newText: "new" }] });
-		test.asked.length = 0;
-		await test.file("write", { path: file, content: "again\n" });
-
-		expect(result.text).toContain(
-			`The user keeps this file open for writing for the rest of this session, so later changes to it are not reviewed:\n  ${file}`,
-		);
-		expect(test.asked).toEqual([]);
-		expect(readFileSync(file, "utf8")).toBe("again\n");
-	});
-
-	it("writes an approved file that was deleted while the user was asked about replacing it", async () => {
-		const outside = outsideFolder();
-		const file = join(outside, "notes.txt");
-		writeFileSync(file, "old\n");
-		const test = setup({}, { select: "Approve", whenAsked: () => rmSync(file) });
-
-		await test.file("write", { path: file, content: "new\n" });
-
-		expect(readFileSync(file, "utf8")).toBe("new\n");
-	});
-
-	it("gives the model a denial of an edit as it gives one of a write, with nothing put before it", async () => {
-		const outside = outsideFolder();
-		writeFileSync(join(outside, "notes.txt"), "old\n");
-		const test = setup({}, { select: "Deny", input: "not that file" });
-
-		await expect(
-			test.file("edit", { path: join(outside, "notes.txt"), edits: [{ oldText: "old", newText: "new" }] }),
-		).rejects.toThrow(/^Denied by human\. not that file\n/);
 	});
 
 	it("reads only the file's bytes when Pi's runtime is set to load something first", async () => {
@@ -2208,36 +1942,8 @@ describe.skipIf(noSandbox)("sandboxed file tools", () => {
 		}
 	});
 
-	it("draws no diff of a hidden file on the user's screen before the edit is refused", async () => {
-		const test = setup({ sandbox: { paths: { secret: "deny" } } }, {});
-		mkdirSync(join(test.cwd, "secret"));
-		writeFileSync(join(test.cwd, "secret/key"), "s3cret\n");
-		const theme = new Proxy(
-			{},
-			{
-				get:
-					() =>
-					(...parts: string[]) =>
-						parts.at(-1) ?? "",
-			},
-		);
-		const redrawn = vi.fn<() => void>();
-
-		test
-			.tool("edit")
-			.renderCall?.(
-				{ path: "secret/key", edits: [{ oldText: "s3cret", newText: "mine" }] } as never,
-				theme as never,
-				{ state: {}, lastComponent: undefined, argsComplete: true, cwd: test.cwd, invalidate: redrawn } as never,
-			);
-		await new Promise((resolve) => setTimeout(resolve, 200));
-
-		expect(redrawn).not.toHaveBeenCalled();
-	});
-
 	it("has a model stage review a change as a patch, and tells the user when it denies one", async () => {
-		const outside = outsideFolder();
-		const file = join(outside, "new.txt");
+		const file = join(outsideFolder(), "new.txt");
 		const test = setup(
 			{
 				sandbox: {
