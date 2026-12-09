@@ -6,7 +6,7 @@
   "description": "Pi extensions, rebuilt one at a time.",
   "keywords": ["pi-package"],
   "dependencies": {
-    "unbash": "6.0.5"
+    "unbash": "6.0.6"
   },
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "*",
