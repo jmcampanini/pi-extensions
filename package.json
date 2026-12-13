@@ -20,7 +20,7 @@
     "@earendil-works/pi-ai": "1.9.0",
     "@earendil-works/pi-coding-agent": "1.9.0",
     "@earendil-works/pi-tui": "1.9.0",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
