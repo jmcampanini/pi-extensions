@@ -5,6 +5,12 @@
   "prConcurrentLimit": 0,
   "prHourlyLimit": 0,
   "labels": ["dependencies"],
+  "lockFileMaintenance": {
+    "automerge": true
+  },
+  "constraints": {
+    "npm": ">=11.10.0"
+  },
   "packageRules": [
     {
       "matchManagers": ["npm"],
@@ -15,6 +21,11 @@
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "npm minor and patch",
       "automerge": true
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["dependencies", "optionalDependencies"],
+      "rangeStrategy": "pin"
     },
     {
       "description": "The pi packages are released together at one version, so they move in one pull request of their own.",
